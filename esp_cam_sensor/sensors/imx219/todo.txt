@@ -1,0 +1,15 @@
+Todo
+
+
+
+
+
+Done:
+settings.h (ish)
+regs.h (ish)
+types.h
+.h
+.c ( kinf of, very shabby)
+kconfig
+img219.h
+.json (deleted)
