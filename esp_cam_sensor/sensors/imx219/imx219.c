@@ -180,7 +180,7 @@ static int imx219_get_vts(esp_cam_sensor_device_t *dev)
 static esp_err_t imx219_set_stream(esp_cam_sensor_device_t *dev, int enable)
 {
     esp_err_t ret;
-    imx219_set_test_pattern(dev, 1);
+    //imx219_set_test_pattern(dev, 1);
     // Write mode_select register (0x0100) to enable/disable streaming
     // 0x00 = standby mode, 0x01 = operating mode (streaming)
     ret = imx219_write(dev->sccb_handle, 0x0100, enable ? 0x01 : 0x00);
@@ -481,18 +481,19 @@ static esp_err_t imx219_set_format(esp_cam_sensor_device_t *dev, const esp_cam_s
         }
     }
     // reset
-    ret = imx219_write_array(dev->sccb_handle, imx219_mipi_reset_regs);
-    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write reset regs failed");
+    // ret = imx219_write_array(dev->sccb_handle, imx219_mipi_reset_regs); // TEMP!
+    // ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write reset regs failed");
     // write format related regs
     ret = imx219_write_array(dev->sccb_handle, (const imx219_reginfo_t *)format->regs);
     ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write fmt regs failed");
+    dev->cur_format = format;
     
-    ret = imx219_set_framefmt(dev->sccb_handle);
-	ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write framefmt failed");
+    // ret = imx219_set_framefmt(dev->sccb_handle);
+	// ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write framefmt failed");
 
-    ret = imx219_set_AE_target(dev, IMX219_AE_TARGET_DEFAULT);
-    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "set ae target failed");
-    //ov5647_set_bandingfilter(dev); // TEMP! This should most likely be enabled 
+    // ret = imx219_set_AE_target(dev, IMX219_AE_TARGET_DEFAULT);
+    // ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "set ae target failed");
+    // //ov5647_set_bandingfilter(dev); // TEMP! This should most likely be enabled 
 
     // TEMP! Write the VTS value hardcoded
     uint16_t vts = format->isp_info->isp_v1_info.vts;
@@ -500,10 +501,10 @@ static esp_err_t imx219_set_format(esp_cam_sensor_device_t *dev, const esp_cam_s
     ret = imx219_write(dev->sccb_handle, 0x0160+1, vts);
     ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write vts failed");
 
-    // stop stream default
-    ret = imx219_set_stream(dev, 0);
-    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write stream regs failed");
-    // ESP_LOGD(TAG, "light freq=0x%x", ov5647_get_light_freq(dev));
+    // // stop stream default
+    // ret = imx219_set_stream(dev, 0);
+    // ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write stream regs failed");
+    // // ESP_LOGD(TAG, "light freq=0x%x", ov5647_get_light_freq(dev));
     
     dev->cur_format = format;
 
