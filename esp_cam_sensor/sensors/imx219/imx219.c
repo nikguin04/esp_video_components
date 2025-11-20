@@ -21,7 +21,7 @@
 #define IMX219_ENABLE_OUT_CLOCK(pin,clk)
 #define IMX219_DISABLE_OUT_CLOCK(pin)
 
-#define IMX219_AE_TARGET_DEFAULT (0x015a)
+#define IMX219_AE_TARGET_DEFAULT (0x640)
 
 #ifndef portTICK_RATE_MS
 #define portTICK_RATE_MS portTICK_PERIOD_MS
@@ -58,6 +58,7 @@ static const esp_cam_sensor_format_t imx219_format_info[] = {
         .fps = 30,
         .isp_info = &imx219_isp_info[0],
         .mipi_info = {
+            // 9-2 Clock Setting Example in datasheet
             .mipi_clk = IMX219_MIPI_CSI_LINE_RATE_1920x1080_30FPS,
             .lane_num = 2,
             //.line_sync_en = CONFIG_CAMERA_IMX219_CSI_LINESYNC_ENABLE ? true : false, Disabled
@@ -151,6 +152,7 @@ static esp_err_t imx219_get_sensor_id(esp_cam_sensor_device_t *dev, esp_cam_sens
 
 static esp_err_t imx219_set_stream(esp_cam_sensor_device_t *dev, int enable)
 {
+    ESP_LOGW(TAG, "Start set_stream");
     esp_err_t ret;
 
     // Start streaming with 0x0100 (mode_select = 1)
@@ -160,6 +162,7 @@ static esp_err_t imx219_set_stream(esp_cam_sensor_device_t *dev, int enable)
     dev->stream_status = enable;
 
     ESP_LOGD(TAG, "Stream=%d", enable);
+    ESP_LOGW(TAG, "Returning set_stream");
     return ret;
 }
 
@@ -174,30 +177,33 @@ static esp_err_t imx219_set_vflip(esp_cam_sensor_device_t *dev, int enable)
     return imx219_set_reg_bits(dev->sccb_handle, 0x0172, 1, 1, enable ? 0x01 : 0x00);
 }
 
-// static esp_err_t ov5647_set_AE_target(esp_cam_sensor_device_t *dev, int target)
-// {
-//     esp_err_t ret = ESP_OK;
-//     /* stable in high */
-//     int fast_high, fast_low;
-//     int AE_low = target * 23 / 25;  /* 0.92 */
-//     int AE_high = target * 27 / 25; /* 1.08 */
+static esp_err_t imx219_set_AE_target(esp_cam_sensor_device_t *dev, int target)
+{
+    esp_err_t ret = ESP_OK;
+    /* stable in high */
+    // int fast_high, fast_low;
+    // int AE_low = target * 23 / 25;  /* 0.92 */
+    // int AE_high = target * 27 / 25; /* 1.08 */
 
-//     fast_high = AE_high << 1;
-//     if (fast_high > 255) {
-//         fast_high = 255;
-//     }
+    // fast_high = AE_high << 1;
+    // if (fast_high > 255) {
+    //     fast_high = 255;
+    // }
 
-//     fast_low = AE_low >> 1;
+    // fast_low = AE_low >> 1;
 
-//     ret |= ov5647_write(dev->sccb_handle, 0x3a0f, AE_high);
-//     ret |= ov5647_write(dev->sccb_handle, 0x3a10, AE_low);
-//     ret |= ov5647_write(dev->sccb_handle, 0x3a1b, AE_high);
-//     ret |= ov5647_write(dev->sccb_handle, 0x3a1e, AE_low);
-//     ret |= ov5647_write(dev->sccb_handle, 0x3a11, fast_high);
-//     ret |= ov5647_write(dev->sccb_handle, 0x3a1f, fast_low);
+    // ret |= ov5647_write(dev->sccb_handle, 0x3a0f, AE_high);
+    // ret |= ov5647_write(dev->sccb_handle, 0x3a10, AE_low);
+    // ret |= ov5647_write(dev->sccb_handle, 0x3a1b, AE_high);
+    // ret |= ov5647_write(dev->sccb_handle, 0x3a1e, AE_low);
+    // ret |= ov5647_write(dev->sccb_handle, 0x3a11, fast_high);
+    // ret |= ov5647_write(dev->sccb_handle, 0x3a1f, fast_low);
+    uint16_t t = (uint16_t)target;
+    imx219_write(dev->sccb_handle, 0x015A, (uint8_t)(t>>8)); // write high then low
+    imx219_write(dev->sccb_handle, 0x015B, (uint8_t)t);
 
-//     return ret;
-// }
+    return ret;
+}
 
 
 static esp_err_t imx219_query_para_desc(esp_cam_sensor_device_t *dev, esp_cam_sensor_param_desc_t *qdesc)
@@ -253,7 +259,7 @@ static esp_err_t imx219_set_para_value(esp_cam_sensor_device_t *dev, uint32_t id
     case ESP_CAM_SENSOR_EXPOSURE_VAL: {
         int *value = (int *)arg;
 
-        // ret = ov5647_set_AE_target(dev, *value); TODO: Temp
+        ret = imx219_set_AE_target(dev, *value);
         break;
     }
     default: {
@@ -322,33 +328,33 @@ static esp_err_t imx219_query_support_capability(esp_cam_sensor_device_t *dev, e
 //     return sysclk;
 // }
 
-// static int ov5647_get_hts(esp_cam_sensor_device_t *dev)
-// {
-//     /* read HTS from register settings */
-//     int hts = 0;
-//     uint8_t temp1, temp2;
+static int imx219_get_hts(esp_cam_sensor_device_t *dev)
+{
+    /* read HTS from register settings */
+    int hts = 0;
+    uint8_t temp1, temp2;
 
-//     ov5647_read(dev->sccb_handle, 0x380c, &temp1);
-//     ov5647_read(dev->sccb_handle, 0x380d, &temp2);
-//     hts = (temp1 << 8) + temp2;
+    imx219_read(dev->sccb_handle, 0x0162, &temp1);
+    imx219_read(dev->sccb_handle, 0x0163, &temp2);
+    hts = (temp1 << 8) + temp2;
 
-//     return hts;
-// }
+    return hts;
+}
 
-// static int ov5647_get_vts(esp_cam_sensor_device_t *dev)
-// {
-//     /* read VTS from register settings */
-//     int vts = 0;
-//     uint8_t temp1, temp2;
+static int imx219_get_vts(esp_cam_sensor_device_t *dev)
+{
+    /* read VTS from register settings */
+    int vts = 0;
+    uint8_t temp1, temp2;
 
-//     /* total vertical size[15:8] high byte */
-//     ov5647_read(dev->sccb_handle, 0x380e, &temp1);
-//     ov5647_read(dev->sccb_handle, 0x380f, &temp2);
+    /* total vertical size[15:8] high byte */
+    imx219_read(dev->sccb_handle, 0x0160, &temp1);
+    imx219_read(dev->sccb_handle, 0x0161, &temp2);
 
-//     vts = (temp1 << 8) + temp2;
+    vts = (temp1 << 8) + temp2;
 
-//     return vts;
-// }
+    return vts;
+}
 
 // static int ov5647_get_light_freq(esp_cam_sensor_device_t *dev)
 // {
@@ -415,37 +421,39 @@ static esp_err_t imx219_query_support_capability(esp_cam_sensor_device_t *dev, e
 // }
 
 static esp_err_t imx219_set_format(esp_cam_sensor_device_t *dev, const esp_cam_sensor_format_t *format)
-{
+{  
+    ESP_LOGW(TAG, "Starting set_format");
     ESP_CAM_SENSOR_NULL_POINTER_CHECK(TAG, dev);
 
     esp_err_t ret = ESP_OK;
     /* Depending on the interface type, an available configuration is automatically loaded.
     You can set the output format of the sensor without using query_format().*/
-    // if (format == NULL) {
-    //     if (dev->sensor_port == ESP_CAM_SENSOR_MIPI_CSI) {
-    //         format = &ov5647_format_info[CONFIG_CAMERA_OV5647_MIPI_IF_FORMAT_INDEX_DEFAULT];
-    //     } else {
-    //         ESP_LOGE(TAG, "Not support DVP port");
-    //     }
-    // }
-    // // reset
-    // ret = ov5647_write_array(dev->sccb_handle, ov5647_mipi_reset_regs);
-    // ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write reset regs failed");
-    // // write format related regs
-    // ret = ov5647_write_array(dev->sccb_handle, (const ov5647_reginfo_t *)format->regs);
-    // ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write fmt regs failed");
+    if (format == NULL) {
+        if (dev->sensor_port == ESP_CAM_SENSOR_MIPI_CSI) {
+            format = &imx219_format_info[CONFIG_CAMERA_IMX219_MIPI_IF_FORMAT_INDEX_DEFAULT];
+        } else {
+            ESP_LOGE(TAG, "Not support DVP port");
+        }
+    }
+    // reset
+    ret = imx219_write_array(dev->sccb_handle, imx219_mipi_reset_regs);
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write reset regs failed");
+    // write format related regs
+    ret = imx219_write_array(dev->sccb_handle, (const imx219_reginfo_t *)format->regs);
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write fmt regs failed");
 
-    // // ret = ov5647_set_AE_target(dev, OV5647_AE_TARGET_DEFAULT); TODO: Temp
-    // ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "set ae target failed");
-    // ov5647_set_bandingfilter(dev);
+    ret = imx219_set_AE_target(dev, IMX219_AE_TARGET_DEFAULT);
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "set ae target failed");
+    //ov5647_set_bandingfilter(dev); // TEMP! This should most likely be enabled 
 
-    // // stop stream default
-    // ret = ov5647_set_stream(dev, 0);
-    // ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write stream regs failed");
+    // stop stream default
+    ret = imx219_set_stream(dev, 0);
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write stream regs failed");
     // ESP_LOGD(TAG, "light freq=0x%x", ov5647_get_light_freq(dev));
 
-    // dev->cur_format = format;
+    dev->cur_format = format;
 
+    ESP_LOGW(TAG, "Returning set_format");
     return ret;
 }
 
@@ -466,11 +474,14 @@ static esp_err_t imx219_get_format(esp_cam_sensor_device_t *dev, esp_cam_sensor_
 static esp_err_t imx219_priv_ioctl(esp_cam_sensor_device_t *dev, uint32_t cmd, void *arg)
 {
     ESP_CAM_SENSOR_NULL_POINTER_CHECK(TAG, dev);
+    ESP_LOGW(TAG, "Entered ioctl esp, %d", cmd);
 
     esp_err_t ret = ESP_FAIL;
     uint8_t regval;
     esp_cam_sensor_reg_val_t *sensor_reg;
+    ESP_LOGW(TAG, "mux1");
     IMX219_IO_MUX_LOCK(mux);
+    ESP_LOGW(TAG, "mux2");
     switch (cmd) {
     case ESP_CAM_SENSOR_IOC_HW_RESET:
         ret = imx219_hw_reset(dev);
@@ -502,7 +513,9 @@ static esp_err_t imx219_priv_ioctl(esp_cam_sensor_device_t *dev, uint32_t cmd, v
         ret = ESP_ERR_INVALID_ARG;
         break;
     }
+    ESP_LOGW(TAG, "Mux3");
     IMX219_IO_MUX_UNLOCK(mux);
+    ESP_LOGW(TAG, "Mux4");
     return ret;
 }
 
