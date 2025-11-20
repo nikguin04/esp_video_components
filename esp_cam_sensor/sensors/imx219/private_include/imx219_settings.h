@@ -19,7 +19,16 @@ extern "C" {
 #define BIT(nr)                                    (1UL << (nr))
 //#define IMX219_IDI_CLOCK_RATE_1920x1080_30FPS      (81666700ULL)
 //#define IMX219_MIPI_CSI_LINE_RATE_1920x1080_30FPS  (IMX219_IDI_CLOCK_RATE_1920x1080_30FPS * 5)
-#define IMX219_MIPI_CSI_LINE_RATE_1920x1080_30FPS   114000000ULL
+
+#define PIX_PER_SEC (1920*1080*30)
+#define TOTAL_BITRATE (PIX_PER_SEC*10)
+#define LANES 2
+#define PER_LANE_BITRATE TOTAL_BITRATE/LANES
+#define MIPI_BYTE_CLOCK PER_LANE_BITRATE/8
+
+#define IMX219_MIPI_CSI_LINE_RATE_1920x1080_30FPS   MIPI_BYTE_CLOCK //old: 114000000ULL
+//#define IMX219_MIPI_CSI_LINE_RATE_1920x1080_30FPS	456000000
+
 // #define IMX219_MIPI_CTRL00_CLOCK_LANE_GATE         BIT(5)
 // #define IMX219_MIPI_CTRL00_LINE_SYNC_ENABLE        BIT(4)
 // #define IMX219_MIPI_CTRL00_BUS_IDLE                BIT(2)
@@ -87,8 +96,48 @@ static const imx219_reginfo_t imx219_input_24M_MIPI_2lane_raw10_1920x1080_30fps[
 	{0x4797, 0x0e},
 	{0x479b, 0x0e},
 	{0x0162, 0x0d},
-	{0x0163, 0x78}
+	{0x0163, 0x78},
+	{IMX219_REG_END, 0x00}
 };
+
+// Format
+#define MEDIA_BUS_FMT_SGRBG10_1X10 0x300a
+#define MEDIA_BUS_FMT_SRGGB10_1X10 0x300f
+#define MEDIA_BUS_FMT_SGBRG10_1X10 0x300e
+#define MEDIA_BUS_FMT_SBGGR10_1X10 0x3007
+#define MEDIA_BUS_FMT_SRGGB8_1X8 0x3014
+#define MEDIA_BUS_FMT_SGRBG8_1X8 0x3002
+#define MEDIA_BUS_FMT_SGBRG8_1X8 0x3013
+#define MEDIA_BUS_FMT_SBGGR8_1X8 0x3001
+static const uint32_t codes[] = {
+	// https://docs.kernel.org/userspace-api/media/v4l/subdev-formats.html
+	MEDIA_BUS_FMT_SRGGB10_1X10,
+	MEDIA_BUS_FMT_SGRBG10_1X10,
+	MEDIA_BUS_FMT_SGBRG10_1X10,
+	MEDIA_BUS_FMT_SBGGR10_1X10,
+
+	MEDIA_BUS_FMT_SRGGB8_1X8,
+	MEDIA_BUS_FMT_SGRBG8_1X8,
+	MEDIA_BUS_FMT_SGBRG8_1X8,
+	MEDIA_BUS_FMT_SBGGR8_1X8,
+};
+static const imx219_reginfo_t raw8_framefmt_regs[] = {
+	{0x018c, 0x08},
+	{0x018d, 0x08},
+	{0x0309, 0x08},
+};
+
+static const imx219_reginfo_t raw10_framefmt_regs[] = {
+	{0x018c, 0x0a},
+	{0x018d, 0x0a},
+	{0x0309, 0x0a},
+};
+
+// Binning
+#define IMX219_REG_BINNING_MODE		0x0174
+#define IMX219_BINNING_NONE		0x0000
+#define IMX219_BINNING_2X2		0x0101
+#define IMX219_BINNING_2X2_ANALOG	0x0303
 
 
 #ifdef __cplusplus

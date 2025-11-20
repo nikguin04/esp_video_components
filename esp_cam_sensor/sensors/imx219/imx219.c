@@ -38,7 +38,7 @@ static const esp_cam_sensor_isp_info_t imx219_isp_info[] = {
             .version = SENSOR_ISP_INFO_VERSION_DEFAULT,
             .pclk = 182400000, // Same pixel clock for all modes
             .vts = 0x06e3, // VTS for 1080p 30fps
-            .hts = 0x0c98, // Taken from IMX219_FLL_DEFAULT
+            .hts = 3448, // 3448 Taken from PPL_DEFAULT
             .bayer_type = ESP_CAM_SENSOR_BAYER_RGGB,
         }
     }
@@ -149,20 +149,60 @@ static esp_err_t imx219_get_sensor_id(esp_cam_sensor_device_t *dev, esp_cam_sens
     return ret;
 }
 
+static int imx219_get_hts(esp_cam_sensor_device_t *dev)
+{
+    /* read HTS from register settings */
+    int hts = 0;
+    uint8_t temp1, temp2;
+
+    imx219_read(dev->sccb_handle, 0x0162, &temp1);
+    imx219_read(dev->sccb_handle, 0x0163, &temp2);
+    hts = (temp1 << 8) + temp2;
+
+    return hts;
+}
+
+static int imx219_get_vts(esp_cam_sensor_device_t *dev)
+{
+    /* read VTS from register settings */
+    int vts = 0;
+    uint8_t temp1, temp2;
+
+    /* total vertical size[15:8] high byte */
+    imx219_read(dev->sccb_handle, 0x0160, &temp1);
+    imx219_read(dev->sccb_handle, 0x0161, &temp2);
+
+    vts = (temp1 << 8) + temp2;
+
+    return vts;
+}
 
 static esp_err_t imx219_set_stream(esp_cam_sensor_device_t *dev, int enable)
 {
-    ESP_LOGW(TAG, "Start set_stream");
     esp_err_t ret;
-
-    // Start streaming with 0x0100 (mode_select = 1)
+    imx219_set_test_pattern(dev, 1);
+    // Write mode_select register (0x0100) to enable/disable streaming
+    // 0x00 = standby mode, 0x01 = operating mode (streaming)
     ret = imx219_write(dev->sccb_handle, 0x0100, enable ? 0x01 : 0x00);
     ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "failed to set stream");
 
+    // Small delay to ensure sensor state is stable
+    if (enable) {
+        delay_ms(10);
+        uint8_t mode;
+        imx219_read(dev->sccb_handle, 0x0100, &mode);
+        ESP_LOGI(TAG, "STREAM state after enable = 0x%02X", mode);
+
+        uint16_t vts = imx219_get_vts(dev);
+        ESP_LOGI(TAG, "STREAM vts = 0x%04X", vts);
+        uint16_t hts = imx219_get_hts(dev);
+        ESP_LOGI(TAG, "STREAM hts = 0x%04X", hts);
+    }
+    
+
     dev->stream_status = enable;
 
-    ESP_LOGD(TAG, "Stream=%d", enable);
-    ESP_LOGW(TAG, "Returning set_stream");
+    ESP_LOGW(TAG, "Stream=%d", enable);
     return ret;
 }
 
@@ -328,33 +368,7 @@ static esp_err_t imx219_query_support_capability(esp_cam_sensor_device_t *dev, e
 //     return sysclk;
 // }
 
-static int imx219_get_hts(esp_cam_sensor_device_t *dev)
-{
-    /* read HTS from register settings */
-    int hts = 0;
-    uint8_t temp1, temp2;
 
-    imx219_read(dev->sccb_handle, 0x0162, &temp1);
-    imx219_read(dev->sccb_handle, 0x0163, &temp2);
-    hts = (temp1 << 8) + temp2;
-
-    return hts;
-}
-
-static int imx219_get_vts(esp_cam_sensor_device_t *dev)
-{
-    /* read VTS from register settings */
-    int vts = 0;
-    uint8_t temp1, temp2;
-
-    /* total vertical size[15:8] high byte */
-    imx219_read(dev->sccb_handle, 0x0160, &temp1);
-    imx219_read(dev->sccb_handle, 0x0161, &temp2);
-
-    vts = (temp1 << 8) + temp2;
-
-    return vts;
-}
 
 // static int ov5647_get_light_freq(esp_cam_sensor_device_t *dev)
 // {
@@ -420,6 +434,37 @@ static int imx219_get_vts(esp_cam_sensor_device_t *dev)
 //     return ret;
 // }
 
+// TODO: Dont hardcode format
+static int imx219_set_framefmt(esp_sccb_io_handle_t sccb_handle)
+{
+    // Note: this is combined with binning
+    esp_err_t ret = ESP_OK;
+    imx219_write(sccb_handle, IMX219_REG_BINNING_MODE, IMX219_BINNING_NONE >> 8);
+    imx219_write(sccb_handle, IMX219_REG_BINNING_MODE+1, IMX219_BINNING_NONE);
+    uint32_t format = MEDIA_BUS_FMT_SRGGB10_1X10;
+	switch (format) {
+	case MEDIA_BUS_FMT_SRGGB8_1X8:
+	case MEDIA_BUS_FMT_SGRBG8_1X8:
+	case MEDIA_BUS_FMT_SGBRG8_1X8:
+	case MEDIA_BUS_FMT_SBGGR8_1X8:
+        ret = imx219_write(sccb_handle, IMX219_REG_BINNING_MODE, IMX219_BINNING_2X2_ANALOG >> 8);
+        ret = imx219_write(sccb_handle, IMX219_REG_BINNING_MODE+1, IMX219_BINNING_2X2_ANALOG);
+        ret = imx219_write_array(sccb_handle, raw8_framefmt_regs);
+        return ret;
+
+	case MEDIA_BUS_FMT_SRGGB10_1X10:
+	case MEDIA_BUS_FMT_SGRBG10_1X10:
+	case MEDIA_BUS_FMT_SGBRG10_1X10:
+	case MEDIA_BUS_FMT_SBGGR10_1X10:
+        ret = imx219_write(sccb_handle, IMX219_REG_BINNING_MODE, IMX219_BINNING_2X2 >> 8);
+        ret = imx219_write(sccb_handle, IMX219_REG_BINNING_MODE+1, IMX219_BINNING_2X2);
+		ret = imx219_write_array(sccb_handle, raw10_framefmt_regs);
+        return ret;
+	}
+
+	return ESP_FAIL;
+}
+
 static esp_err_t imx219_set_format(esp_cam_sensor_device_t *dev, const esp_cam_sensor_format_t *format)
 {  
     ESP_LOGW(TAG, "Starting set_format");
@@ -441,16 +486,25 @@ static esp_err_t imx219_set_format(esp_cam_sensor_device_t *dev, const esp_cam_s
     // write format related regs
     ret = imx219_write_array(dev->sccb_handle, (const imx219_reginfo_t *)format->regs);
     ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write fmt regs failed");
+    
+    ret = imx219_set_framefmt(dev->sccb_handle);
+	ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write framefmt failed");
 
     ret = imx219_set_AE_target(dev, IMX219_AE_TARGET_DEFAULT);
     ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "set ae target failed");
     //ov5647_set_bandingfilter(dev); // TEMP! This should most likely be enabled 
 
+    // TEMP! Write the VTS value hardcoded
+    uint16_t vts = format->isp_info->isp_v1_info.vts;
+    ret = imx219_write(dev->sccb_handle, 0x0160, vts>>8);
+    ret = imx219_write(dev->sccb_handle, 0x0160+1, vts);
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write vts failed");
+
     // stop stream default
     ret = imx219_set_stream(dev, 0);
     ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write stream regs failed");
     // ESP_LOGD(TAG, "light freq=0x%x", ov5647_get_light_freq(dev));
-
+    
     dev->cur_format = format;
 
     ESP_LOGW(TAG, "Returning set_format");
