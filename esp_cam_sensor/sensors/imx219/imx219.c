@@ -37,8 +37,8 @@ static const esp_cam_sensor_isp_info_t imx219_isp_info[] = {
         .isp_v1_info = {
             .version = SENSOR_ISP_INFO_VERSION_DEFAULT,
             .pclk = 182400000, // Same pixel clock for all modes
-            .vts = 0x06e3, // VTS for 1080p 30fps
-            .hts = 3448, // 3448 Taken from PPL_DEFAULT
+            .vts = 0x0D78, // VTS for 1080p 30fps
+            .hts = 0x0AA8, // 3448 Taken from PPL_DEFAULT
             .bayer_type = ESP_CAM_SENSOR_BAYER_RGGB,
         }
     }
@@ -47,15 +47,15 @@ static const esp_cam_sensor_isp_info_t imx219_isp_info[] = {
 // DONE
 static const esp_cam_sensor_format_t imx219_format_info[] = {
     {
-        .name = "MIPI_2lane_24Minput_RAW10_1920x1080_30fps",
+        .name = "MIPI_2lane_24Minput_RAW10_3280x2464_15fps",
         .format = ESP_CAM_SENSOR_PIXFORMAT_RAW10,
         .port = ESP_CAM_SENSOR_MIPI_CSI,
         .xclk = 24000000,
-        .width = 1920,
-        .height = 1080,
-        .regs = imx219_input_24M_MIPI_2lane_raw10_1920x1080_30fps,
-        .regs_size = ARRAY_SIZE(imx219_input_24M_MIPI_2lane_raw10_1920x1080_30fps),
-        .fps = 30,
+        .width = 3280,
+        .height = 2464,
+        .regs = imx219_input_24M_MIPI_2lane_raw10_3280x2464_15fps,
+        .regs_size = ARRAY_SIZE(imx219_input_24M_MIPI_2lane_raw10_3280x2464_15fps),
+        .fps = 15,
         .isp_info = &imx219_isp_info[0],
         .mipi_info = {
             // 9-2 Clock Setting Example in datasheet
@@ -183,14 +183,14 @@ static esp_err_t imx219_set_stream(esp_cam_sensor_device_t *dev, int enable)
     //imx219_set_test_pattern(dev, 1);
     // Write mode_select register (0x0100) to enable/disable streaming
     // 0x00 = standby mode, 0x01 = operating mode (streaming)
-    ret = imx219_write(dev->sccb_handle, 0x0100, enable ? 0x01 : 0x00);
+    ret = imx219_write(dev->sccb_handle, IMX219_REG_SLEEP_MODE, enable ? 0x01 : 0x00);
     ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "failed to set stream");
 
     // Small delay to ensure sensor state is stable
     if (enable) {
         delay_ms(10);
         uint8_t mode;
-        imx219_read(dev->sccb_handle, 0x0100, &mode);
+        imx219_read(dev->sccb_handle, IMX219_REG_SLEEP_MODE, &mode);
         ESP_LOGI(TAG, "STREAM state after enable = 0x%02X", mode);
 
         uint16_t vts = imx219_get_vts(dev);
@@ -473,27 +473,26 @@ static esp_err_t imx219_set_format(esp_cam_sensor_device_t *dev, const esp_cam_s
     esp_err_t ret = ESP_OK;
     /* Depending on the interface type, an available configuration is automatically loaded.
     You can set the output format of the sensor without using query_format().*/
+    ESP_LOGW(TAG, "Formatting: 0x%X, relative~ 0x%X", format, (imx219_format_info)-format);
     if (format == NULL) {
-        if (dev->sensor_port == ESP_CAM_SENSOR_MIPI_CSI) {
-            format = &imx219_format_info[CONFIG_CAMERA_IMX219_MIPI_IF_FORMAT_INDEX_DEFAULT];
-        } else {
-            ESP_LOGE(TAG, "Not support DVP port");
-        }
+        format = &imx219_format_info[CONFIG_CAMERA_IMX219_MIPI_IF_FORMAT_INDEX_DEFAULT];
+        ESP_LOGW(TAG, "New format: 0x%X, relative~ 0x%X", format, (imx219_format_info)-format);
     }
     // reset
-    // ret = imx219_write_array(dev->sccb_handle, imx219_mipi_reset_regs); // TEMP!
-    // ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write reset regs failed");
+    ret = imx219_write_array(dev->sccb_handle, imx219_mipi_reset_regs); // TEMP!
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write reset regs failed");
+    delay_ms(10);
     // write format related regs
     ret = imx219_write_array(dev->sccb_handle, (const imx219_reginfo_t *)format->regs);
     ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write fmt regs failed");
     dev->cur_format = format;
     
-    // ret = imx219_set_framefmt(dev->sccb_handle);
-	// ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write framefmt failed");
+    ret = imx219_set_framefmt(dev->sccb_handle);
+	ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write framefmt failed");
 
-    // ret = imx219_set_AE_target(dev, IMX219_AE_TARGET_DEFAULT);
-    // ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "set ae target failed");
-    // //ov5647_set_bandingfilter(dev); // TEMP! This should most likely be enabled 
+    ret = imx219_set_AE_target(dev, IMX219_AE_TARGET_DEFAULT);
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "set ae target failed");
+    //ov5647_set_bandingfilter(dev); // TEMP! This should most likely be enabled 
 
     // TEMP! Write the VTS value hardcoded
     uint16_t vts = format->isp_info->isp_v1_info.vts;
@@ -501,10 +500,10 @@ static esp_err_t imx219_set_format(esp_cam_sensor_device_t *dev, const esp_cam_s
     ret = imx219_write(dev->sccb_handle, 0x0160+1, vts);
     ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write vts failed");
 
-    // // stop stream default
-    // ret = imx219_set_stream(dev, 0);
-    // ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write stream regs failed");
-    // // ESP_LOGD(TAG, "light freq=0x%x", ov5647_get_light_freq(dev));
+    // stop stream default
+    ret = imx219_set_stream(dev, 0);
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write stream regs failed");
+    // ESP_LOGD(TAG, "light freq=0x%x", ov5647_get_light_freq(dev));
     
     dev->cur_format = format;
 
@@ -682,11 +681,7 @@ esp_cam_sensor_device_t *imx219_detect(esp_cam_sensor_config_t *config)
     dev->pwdn_pin = config->pwdn_pin;
     dev->sensor_port = config->sensor_port;
     dev->ops = &imx219_ops;
-    if (config->sensor_port == ESP_CAM_SENSOR_MIPI_CSI) {
-        dev->cur_format = &imx219_format_info[CONFIG_CAMERA_IMX219_MIPI_IF_FORMAT_INDEX_DEFAULT];
-    } else {
-        ESP_LOGE(TAG, "Not support DVP port");
-    }
+    dev->cur_format = &imx219_format_info[CONFIG_CAMERA_IMX219_MIPI_IF_FORMAT_INDEX_DEFAULT];
 
     // Configure sensor power, clock, and SCCB port
     if (imx219_power_on(dev) != ESP_OK) {
