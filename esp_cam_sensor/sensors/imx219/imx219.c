@@ -180,29 +180,27 @@ static int imx219_get_vts(esp_cam_sensor_device_t *dev)
 static esp_err_t imx219_set_stream(esp_cam_sensor_device_t *dev, int enable)
 {
     esp_err_t ret;
-    //imx219_set_test_pattern(dev, 1);
-    // Write mode_select register (0x0100) to enable/disable streaming
-    // 0x00 = standby mode, 0x01 = operating mode (streaming)
+
     ret = imx219_write(dev->sccb_handle, IMX219_REG_SLEEP_MODE, enable ? 0x01 : 0x00);
     ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "failed to set stream");
 
-    // Small delay to ensure sensor state is stable
     if (enable) {
-        delay_ms(10);
+        delay_ms(10);  // Allow sensor to stabilize
+
+        // Verify streaming started
         uint8_t mode;
         imx219_read(dev->sccb_handle, IMX219_REG_SLEEP_MODE, &mode);
-        ESP_LOGI(TAG, "STREAM state after enable = 0x%02X", mode);
+        ESP_LOGI(TAG, "Stream mode = 0x%02X", mode);
 
         uint16_t vts = imx219_get_vts(dev);
-        ESP_LOGI(TAG, "STREAM vts = 0x%04X", vts);
         uint16_t hts = imx219_get_hts(dev);
-        ESP_LOGI(TAG, "STREAM hts = 0x%04X", hts);
+        ESP_LOGI(TAG, "Frame timing: VTS=0x%04X (%d), HTS=0x%04X (%d)",
+                 vts, vts, hts, hts);
     }
-    
 
     dev->stream_status = enable;
+    ESP_LOGI(TAG, "Streaming %s", enable ? "ENABLED" : "DISABLED");
 
-    ESP_LOGW(TAG, "Stream=%d", enable);
     return ret;
 }
 
@@ -466,48 +464,31 @@ static int imx219_set_framefmt(esp_sccb_io_handle_t sccb_handle)
 }
 
 static esp_err_t imx219_set_format(esp_cam_sensor_device_t *dev, const esp_cam_sensor_format_t *format)
-{  
-    ESP_LOGW(TAG, "Starting set_format");
+{
+    ESP_LOGI(TAG, "Starting set_format");
     ESP_CAM_SENSOR_NULL_POINTER_CHECK(TAG, dev);
 
     esp_err_t ret = ESP_OK;
     /* Depending on the interface type, an available configuration is automatically loaded.
     You can set the output format of the sensor without using query_format().*/
-    ESP_LOGW(TAG, "Formatting: 0x%X, relative~ 0x%X", format, (imx219_format_info)-format);
     if (format == NULL) {
         format = &imx219_format_info[CONFIG_CAMERA_IMX219_MIPI_IF_FORMAT_INDEX_DEFAULT];
-        ESP_LOGW(TAG, "New format: 0x%X, relative~ 0x%X", format, (imx219_format_info)-format);
+        ESP_LOGI(TAG, "Using default format");
     }
-    // reset
-    ret = imx219_write_array(dev->sccb_handle, imx219_mipi_reset_regs); // TEMP!
-    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write reset regs failed");
-    delay_ms(10);
-    // write format related regs
+
+    // Write format related regs (this includes standby mode at the start)
     ret = imx219_write_array(dev->sccb_handle, (const imx219_reginfo_t *)format->regs);
     ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write fmt regs failed");
-    dev->cur_format = format;
-    
+
     ret = imx219_set_framefmt(dev->sccb_handle);
 	ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write framefmt failed");
 
     ret = imx219_set_AE_target(dev, IMX219_AE_TARGET_DEFAULT);
     ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "set ae target failed");
-    //ov5647_set_bandingfilter(dev); // TEMP! This should most likely be enabled 
 
-    // TEMP! Write the VTS value hardcoded
-    // uint16_t vts = format->isp_info->isp_v1_info.vts;
-    // ret = imx219_write(dev->sccb_handle, 0x0160, vts>>8);
-    // ret |= imx219_write(dev->sccb_handle, 0x0160+1, vts);
-    // ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write vts failed");
-
-    // stop stream default
-    ret = imx219_set_stream(dev, 0);
-    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write stream regs failed");
-    // ESP_LOGD(TAG, "light freq=0x%x", ov5647_get_light_freq(dev));
-    
     dev->cur_format = format;
 
-    ESP_LOGW(TAG, "Returning set_format");
+    ESP_LOGI(TAG, "Format configuration complete");
     return ret;
 }
 
@@ -528,14 +509,13 @@ static esp_err_t imx219_get_format(esp_cam_sensor_device_t *dev, esp_cam_sensor_
 static esp_err_t imx219_priv_ioctl(esp_cam_sensor_device_t *dev, uint32_t cmd, void *arg)
 {
     ESP_CAM_SENSOR_NULL_POINTER_CHECK(TAG, dev);
-    ESP_LOGW(TAG, "Entered ioctl esp, %d", cmd);
 
     esp_err_t ret = ESP_FAIL;
     uint8_t regval;
     esp_cam_sensor_reg_val_t *sensor_reg;
-    ESP_LOGW(TAG, "mux1");
+
     IMX219_IO_MUX_LOCK(mux);
-    ESP_LOGW(TAG, "mux2");
+
     switch (cmd) {
     case ESP_CAM_SENSOR_IOC_HW_RESET:
         ret = imx219_hw_reset(dev);
@@ -564,12 +544,13 @@ static esp_err_t imx219_priv_ioctl(esp_cam_sensor_device_t *dev, uint32_t cmd, v
         ret = imx219_get_sensor_id(dev, arg);
         break;
     default:
+        ESP_LOGW(TAG, "Unknown ioctl cmd: 0x%x", cmd);
         ret = ESP_ERR_INVALID_ARG;
         break;
     }
-    ESP_LOGW(TAG, "Mux3");
+
     IMX219_IO_MUX_UNLOCK(mux);
-    ESP_LOGW(TAG, "Mux4");
+
     return ret;
 }
 
@@ -697,6 +678,25 @@ esp_cam_sensor_device_t *imx219_detect(esp_cam_sensor_config_t *config)
         goto err_free_handler;
     }
     ESP_LOGI(TAG, "Detected Camera sensor PID=0x%x", dev->id.pid);
+
+    /* Critical: IMX219 doesn't enter LP-11 state upon power up until streaming is started
+     * then stopped. This is required for the MIPI CSI receiver to synchronize properly.
+     * From Linux driver: "sensor doesn't enter LP-11 state upon power up until and unless
+     * streaming is started, so upon power up switch the modes to: streaming -> standby"
+     */
+    ESP_LOGI(TAG, "Initializing LP-11 state (streaming -> standby)");
+    if (imx219_write(dev->sccb_handle, IMX219_REG_SLEEP_MODE, 0x01) != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to start streaming for LP-11 init");
+        goto err_free_handler;
+    }
+    delay_ms(1);  // Brief delay for sensor to enter streaming
+
+    if (imx219_write(dev->sccb_handle, IMX219_REG_SLEEP_MODE, 0x00) != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to return to standby for LP-11 init");
+        goto err_free_handler;
+    }
+    delay_ms(1);  // Brief delay for sensor to enter LP-11
+    ESP_LOGI(TAG, "LP-11 state initialized successfully");
 
     return dev;
 
