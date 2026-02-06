@@ -36,9 +36,9 @@ static const esp_cam_sensor_isp_info_t imx219_isp_info[] = {
     { // supported_modes
         .isp_v1_info = {
             .version = SENSOR_ISP_INFO_VERSION_DEFAULT,
-            .pclk = 182400000, // Same pixel clock for all modes
-            .vts = 0x0DC6, // VTS for 1080p 30fps
-            .hts = 0x0D78, // 3448 Taken from PPL_DEFAULT
+            .pclk = 182400000, // IMX219_PIXEL_RATE (2 pixels per VT_PIX_CLK cycle)
+            .vts = 0x06E3, // IMX219_VTS_30FPS_1080P = 1763 lines
+            .hts = 0x0D78, // IMX219_PPL_DEFAULT = 3448 pixels
             .bayer_type = ESP_CAM_SENSOR_BAYER_RGGB,
         }
     }
@@ -47,21 +47,20 @@ static const esp_cam_sensor_isp_info_t imx219_isp_info[] = {
 // DONE
 static const esp_cam_sensor_format_t imx219_format_info[] = {
     {
-        .name = "MIPI_2lane_24Minput_RAW10_3280x2464_15fps",
-        .format = ESP_CAM_SENSOR_PIXFORMAT_RAW10,
+        .name = "MIPI_2lane_24Minput_RAW8_1920x1080_30fps",
+        .format = ESP_CAM_SENSOR_PIXFORMAT_RAW8,
         .port = ESP_CAM_SENSOR_MIPI_CSI,
         .xclk = 24000000,
-        .width = 3280,
-        .height = 2464,
-        .regs = imx219_input_24M_MIPI_2lane_raw10_3280x2464_15fps,
-        .regs_size = ARRAY_SIZE(imx219_input_24M_MIPI_2lane_raw10_3280x2464_15fps),
-        .fps = 15, // 182,400,000 / (3448 × 3526)
+        .width = 1920,
+        .height = 1080,
+        .regs = imx219_input_24M_MIPI_2lane_raw8_1920x1080_30fps,
+        .regs_size = ARRAY_SIZE(imx219_input_24M_MIPI_2lane_raw8_1920x1080_30fps),
+        .fps = 30, // 182,400,000 / (3448 × 3526)
         .isp_info = &imx219_isp_info[0],
         .mipi_info = {
             // 9-2 Clock Setting Example in datasheet
             .mipi_clk = IMX219_MIPI_CSI_LINE_RATE_1920x1080_30FPS,
             .lane_num = 2,
-            //.line_sync_en = CONFIG_CAMERA_IMX219_CSI_LINESYNC_ENABLE ? true : false, Disabled
             .line_sync_en = false,
         },
         .reserved = NULL,
@@ -432,35 +431,28 @@ static esp_err_t imx219_query_support_capability(esp_cam_sensor_device_t *dev, e
 //     return ret;
 // }
 
-// TODO: Dont hardcode format
-static int imx219_set_framefmt(esp_sccb_io_handle_t sccb_handle)
+static int imx219_set_framefmt(esp_sccb_io_handle_t sccb_handle, const esp_cam_sensor_format_t *format)
 {
-    // Note: this is combined with binning
     esp_err_t ret = ESP_OK;
+
+    // Set binning mode (none for 1920x1080 cropped mode)
     imx219_write(sccb_handle, IMX219_REG_BINNING_MODE, IMX219_BINNING_NONE >> 8);
-    imx219_write(sccb_handle, IMX219_REG_BINNING_MODE+1, IMX219_BINNING_NONE);
-    uint32_t format = MEDIA_BUS_FMT_SRGGB10_1X10;
-	switch (format) {
-	case MEDIA_BUS_FMT_SRGGB8_1X8:
-	case MEDIA_BUS_FMT_SGRBG8_1X8:
-	case MEDIA_BUS_FMT_SGBRG8_1X8:
-	case MEDIA_BUS_FMT_SBGGR8_1X8:
-        // ret = imx219_write(sccb_handle, IMX219_REG_BINNING_MODE, IMX219_BINNING_2X2_ANALOG >> 8);
-        // ret = imx219_write(sccb_handle, IMX219_REG_BINNING_MODE+1, IMX219_BINNING_2X2_ANALOG);
+    imx219_write(sccb_handle, IMX219_REG_BINNING_MODE + 1, IMX219_BINNING_NONE & 0xFF);
+
+    // Set CSI data format and OPPXCK_DIV based on actual pixel format
+    switch (format->format) {
+    case ESP_CAM_SENSOR_PIXFORMAT_RAW8:
         ret = imx219_write_array(sccb_handle, raw8_framefmt_regs);
-        return ret;
+        break;
+    case ESP_CAM_SENSOR_PIXFORMAT_RAW10:
+        ret = imx219_write_array(sccb_handle, raw10_framefmt_regs);
+        break;
+    default:
+        ESP_LOGE(TAG, "Unsupported pixel format: %d", format->format);
+        return ESP_FAIL;
+    }
 
-	case MEDIA_BUS_FMT_SRGGB10_1X10:
-	case MEDIA_BUS_FMT_SGRBG10_1X10:
-	case MEDIA_BUS_FMT_SGBRG10_1X10:
-	case MEDIA_BUS_FMT_SBGGR10_1X10:
-        // ret = imx219_write(sccb_handle, IMX219_REG_BINNING_MODE, IMX219_BINNING_2X2 >> 8);
-        // ret = imx219_write(sccb_handle, IMX219_REG_BINNING_MODE+1, IMX219_BINNING_2X2);
-		ret = imx219_write_array(sccb_handle, raw10_framefmt_regs);
-        return ret;
-	}
-
-	return ESP_FAIL;
+    return ret;
 }
 
 static esp_err_t imx219_set_format(esp_cam_sensor_device_t *dev, const esp_cam_sensor_format_t *format)
@@ -480,8 +472,8 @@ static esp_err_t imx219_set_format(esp_cam_sensor_device_t *dev, const esp_cam_s
     ret = imx219_write_array(dev->sccb_handle, (const imx219_reginfo_t *)format->regs);
     ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write fmt regs failed");
 
-    ret = imx219_set_framefmt(dev->sccb_handle);
-	ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write framefmt failed");
+    ret = imx219_set_framefmt(dev->sccb_handle, format);
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write framefmt failed");
 
     ret = imx219_set_AE_target(dev, IMX219_AE_TARGET_DEFAULT);
     ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "set ae target failed");
