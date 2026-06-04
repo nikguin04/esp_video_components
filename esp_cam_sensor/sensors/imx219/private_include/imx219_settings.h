@@ -34,7 +34,7 @@ static const imx219_reginfo_t imx219_mipi_reset_regs[] = {
     {IMX219_REG_END, 0x00},
 };
 
-static const struct imx219_reginfo_t imx219_input_24M_MIPI_2lane_raw10_1920x1080_30fps[] = {
+static const imx219_reginfo_t imx219_input_24M_MIPI_2lane_raw10_1920x1080_30fps[] = {
 	{0x0100, 0x00},
 	{0x30eb, 0x05},
 	{0x30eb, 0x0c},
@@ -88,7 +88,7 @@ static const struct imx219_reginfo_t imx219_input_24M_MIPI_2lane_raw10_1920x1080
 	{0x4797, 0x0e},
 	{0x479b, 0x0e},
 	{0x0162, 0x0d},
-	{0x0163, 0x78},
+	{0x0163, 0x78}
 };
 
 

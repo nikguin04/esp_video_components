@@ -56,11 +56,12 @@ static const esp_cam_sensor_format_t imx219_format_info[] = {
         .regs = imx219_input_24M_MIPI_2lane_raw10_1920x1080_30fps,
         .regs_size = ARRAY_SIZE(imx219_input_24M_MIPI_2lane_raw10_1920x1080_30fps),
         .fps = 30,
-        .isp_info = &imx219_isp_info[3],
+        .isp_info = &imx219_isp_info[0],
         .mipi_info = {
             .mipi_clk = IMX219_MIPI_CSI_LINE_RATE_1920x1080_30FPS,
             .lane_num = 2,
-            .line_sync_en = CONFIG_CAMERA_IMX219_CSI_LINESYNC_ENABLE ? true : false,
+            //.line_sync_en = CONFIG_CAMERA_IMX219_CSI_LINESYNC_ENABLE ? true : false, Disabled
+            .line_sync_en = false,
         },
         .reserved = NULL,
     }
@@ -134,10 +135,10 @@ static esp_err_t imx219_soft_reset(esp_cam_sensor_device_t *dev)
 static esp_err_t imx219_get_sensor_id(esp_cam_sensor_device_t *dev, esp_cam_sensor_id_t *id)
 {
     uint8_t pid_h, pid_l;
-    esp_err_t ret = imx219_read(dev->sccb_handle, IMX219_REG_SENSOR_ID+1, &pid_h);
+    esp_err_t ret = imx219_read(dev->sccb_handle, IMX219_REG_SENSOR_ID, &pid_h);
     ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "read lower sensor id failed");
 
-    ret = imx219_read(dev->sccb_handle, IMX219_REG_SENSOR_ID, &pid_l);
+    ret = imx219_read(dev->sccb_handle, IMX219_REG_SENSOR_ID+1, &pid_l);
     ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "read upper sensor id failed");
 
     uint16_t pid = (pid_h << 8) | pid_l;
@@ -413,8 +414,8 @@ static esp_err_t imx219_query_support_capability(esp_cam_sensor_device_t *dev, e
 //     return ret;
 // }
 
+static esp_err_t imx219_set_format(esp_cam_sensor_device_t *dev, const esp_cam_sensor_format_t *format)
 {
-    static esp_err_t imx219_set_format(esp_cam_sensor_device_t *dev, const esp_cam_sensor_format_t *format)
     ESP_CAM_SENSOR_NULL_POINTER_CHECK(TAG, dev);
 
     esp_err_t ret = ESP_OK;
