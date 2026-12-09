@@ -56,7 +56,8 @@ extern "C" {
 
 #define IMX219_EXPOSURE_MIN         4
 #define IMX219_EXPOSURE_STEP        1
-#define IMX219_EXP_MAX_OFFSET       25
+/* Coarse integration time must stay <= VTS - 4 (Linux IMX219_EXPOSURE_OFFSET) */
+#define IMX219_EXPOSURE_OFFSET     4
 
 #ifdef __cplusplus
 }

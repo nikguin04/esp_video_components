@@ -298,7 +298,7 @@ static esp_err_t imx219_query_para_desc(esp_cam_sensor_device_t *dev, esp_cam_se
     case ESP_CAM_SENSOR_EXPOSURE_VAL:
         qdesc->type = ESP_CAM_SENSOR_PARAM_TYPE_NUMBER;
         qdesc->number.minimum = IMX219_EXPOSURE_MIN;
-        qdesc->number.maximum = dev->cur_format->isp_info->isp_v1_info.vts - IMX219_EXP_MAX_OFFSET;
+        qdesc->number.maximum = dev->cur_format->isp_info->isp_v1_info.vts - IMX219_EXPOSURE_OFFSET;
         qdesc->number.step = IMX219_EXPOSURE_STEP;
         qdesc->default_value = dev->cur_format->isp_info->isp_v1_info.exp_def;
         break;
@@ -307,7 +307,7 @@ static esp_err_t imx219_query_para_desc(esp_cam_sensor_device_t *dev, esp_cam_se
          * in 100 us units. The minimum must be greater than 1. */
         qdesc->type = ESP_CAM_SENSOR_PARAM_TYPE_NUMBER;
         qdesc->number.minimum = MAX((uint32_t)1, IMX219_EXP_LINES_TO_V4L2(IMX219_EXPOSURE_MIN));
-        qdesc->number.maximum = IMX219_EXP_LINES_TO_V4L2(dev->cur_format->isp_info->isp_v1_info.vts - IMX219_EXP_MAX_OFFSET);
+        qdesc->number.maximum = IMX219_EXP_LINES_TO_V4L2(dev->cur_format->isp_info->isp_v1_info.vts - IMX219_EXPOSURE_OFFSET);
         qdesc->number.step = 1;
         qdesc->default_value = IMX219_EXP_LINES_TO_V4L2(dev->cur_format->isp_info->isp_v1_info.exp_def);
         break;
@@ -554,7 +554,7 @@ static esp_err_t imx219_set_format(esp_cam_sensor_device_t *dev, const esp_cam_s
 
     cam_imx219->imx219_para.exposure_val = exp_def;
     cam_imx219->imx219_para.gain_index = gain_idx;
-    cam_imx219->imx219_para.exposure_max = vts - IMX219_EXP_MAX_OFFSET;
+    cam_imx219->imx219_para.exposure_max = vts - IMX219_EXPOSURE_OFFSET;
 
     return ret;
 }
@@ -643,6 +643,17 @@ static esp_err_t imx219_power_on(esp_cam_sensor_device_t *dev)
         gpio_set_level(dev->reset_pin, 1);
         delay_ms(10);
     }
+
+    /*
+     * The Linux driver pulses the sensor through one streaming -> standby
+     * cycle right after power-up: the IMX219 does not enter the LP-11 idle
+     * state after a cold power-up until it has been through streaming at
+     * least once, and the CSI receiver needs LP-11 to lock.
+     */
+    imx219_write(dev->sccb_handle, IMX219_REG_MODE_SELECT, IMX219_MODE_STREAMING);
+    delay_ms(1);
+    imx219_write(dev->sccb_handle, IMX219_REG_MODE_SELECT, IMX219_MODE_STANDBY);
+    delay_ms(1);
 
     return ret;
 }
@@ -736,7 +747,7 @@ esp_cam_sensor_device_t *imx219_detect(esp_cam_sensor_config_t *config)
 
     cam_imx219->imx219_para.exposure_val = dev->cur_format->isp_info->isp_v1_info.exp_def;
     cam_imx219->imx219_para.gain_index = dev->cur_format->isp_info->isp_v1_info.gain_def;
-    cam_imx219->imx219_para.exposure_max = dev->cur_format->isp_info->isp_v1_info.vts - IMX219_EXP_MAX_OFFSET;
+    cam_imx219->imx219_para.exposure_max = dev->cur_format->isp_info->isp_v1_info.vts - IMX219_EXPOSURE_OFFSET;
 
     if (imx219_power_on(dev) != ESP_OK) {
         ESP_LOGE(TAG, "Camera power on failed");
