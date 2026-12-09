@@ -364,7 +364,7 @@ esp_err_t esp_video_csi_enum_format(esp_cam_sensor_output_format_t sensor_fmt, u
  * given the sensor's output format and the capabilities of ISP and MIPI-CSI.
  *
  * @param sensor_fmt Sensor output format
- * @param v4l2_fmt V4L2 format
+ * @param v4l2_fmt V4L2 format, if 0, use the sensor format
  * @param in_out_format Pointer to the CSI-ISP input/output format structure
  *
  * @return ESP_OK if format is supported, ESP_ERR_NOT_SUPPORTED otherwise
@@ -379,6 +379,13 @@ esp_err_t esp_video_csi_check_format(esp_cam_sensor_output_format_t sensor_fmt, 
     if (sensor_v4l2_fmt == 0) {
         ESP_LOGE(TAG, "Unsupported sensor format: %d", sensor_fmt);
         return ESP_ERR_NOT_SUPPORTED;
+    }
+
+    /**
+     * If the requested format is not set, use the sensor format, so the ISP is in the bypass mode
+     */
+    if (requested_fmt == 0) {
+        requested_fmt = sensor_v4l2_fmt;
     }
 
     ESP_LOGD(TAG, "Checking format: requested=%" PRIx32 ", sensor_fmt=%d (0x%" PRIx32 ")",
@@ -417,6 +424,13 @@ esp_err_t esp_video_csi_check_format(esp_cam_sensor_output_format_t sensor_fmt, 
         in_out_format->csi_input_fmt = v4l2_to_csi_color(sensor_v4l2_fmt);
         in_out_format->csi_output_fmt = v4l2_to_csi_color(requested_fmt);
 
+#if CONFIG_ESP_VIDEO_ENABLE_ISP_VIDEO_DEVICE
+        if (sensor_v4l2_fmt == V4L2_PIX_FMT_SBGGR8 && requested_fmt == V4L2_PIX_FMT_SBGGR8 && !esp_video_isp_video_device_is_raw_bypass()) {
+            ESP_LOGI(TAG, "ISP bypass mode is disabled by user");
+            in_out_format->isp_bypass_required = false;
+        }
+#endif
+
         /* CSI supports the conversion */
         ESP_LOGD(TAG, "Format supported: sensor->ISP(bypass)->CSI(convert)->requested");
         return ESP_OK;
@@ -426,6 +440,13 @@ esp_err_t esp_video_csi_check_format(esp_cam_sensor_output_format_t sensor_fmt, 
         if (isp_output_fmt == requested_fmt) {
             in_out_format->csi_input_fmt = v4l2_to_csi_color(sensor_v4l2_fmt);
             in_out_format->csi_output_fmt = v4l2_to_csi_color(requested_fmt);
+
+#if CONFIG_ESP_VIDEO_ENABLE_ISP_VIDEO_DEVICE
+            if (sensor_v4l2_fmt == V4L2_PIX_FMT_SBGGR8 && requested_fmt == V4L2_PIX_FMT_SBGGR8 && !esp_video_isp_video_device_is_raw_bypass()) {
+                ESP_LOGI(TAG, "ISP bypass mode is disabled by user");
+                in_out_format->isp_bypass_required = false;
+            }
+#endif
 
             ESP_LOGD(TAG, "Format supported: sensor->ISP(bypass)->CSI(passthrough)");
             return ESP_OK;
@@ -485,8 +506,12 @@ esp_err_t esp_video_csi_check_format(esp_cam_sensor_output_format_t sensor_fmt, 
         /* ISP output to requested format */
         in_out_format->isp_output_fmt = v4l2_to_isp_color(requested_fmt);
 
-        /* ISP output to CSI output */
-#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(6, 0, 0)
+        /*
+         * From ESP-IDF v5.5.6, input_data_color_type is the color entering CSI
+         * (the ISP output), not the sensor format. Revisions below v3.0 cannot
+         * convert, so the CSI input must match the ISP output.
+         */
+#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 5, 6)
         /* Old IDF version: use sensor format as CSI input */
         in_out_format->csi_input_fmt = v4l2_to_csi_color(sensor_v4l2_fmt);
 #else

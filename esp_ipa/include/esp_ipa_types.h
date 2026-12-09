@@ -9,7 +9,9 @@
 #include <stdint.h>
 #include <sys/param.h>
 #include <stdbool.h>
+#include <pthread.h>
 #include "driver/isp.h"
+#include "esp_err.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -66,6 +68,9 @@ extern "C" {
 #define IPA_METADATA_FLAGS_AF       (1 << 17)   /*!< Meta data has AF */
 #define IPA_METADATA_FLAGS_FP       (1 << 18)   /*!< Meta data has focus position */
 #define IPA_METADATA_FLAGS_BLC      (1 << 19)   /*!< Meta data has BLC */
+#define IPA_METADATA_FLAGS_DPC      (1 << 20)   /*!< Meta data has DPC */
+#define IPA_METADATA_FLAGS_IR       (1 << 21)   /*!< Meta data has IR mode */
+#define IPA_METADATA_FLAGS_WL       (1 << 22)   /*!< Meta data has white light */
 
 
 #define IPA_GAMMA_FLAGS_RED         (1 << 0)   /*!< GAMMA red channel needs to update */
@@ -123,6 +128,13 @@ typedef enum esp_ipa_atc_model {
 } esp_ipa_atc_model_t;
 
 /**
+ * @brief IR data model type
+ */
+typedef enum esp_ipa_ir_model {
+    ESP_IPA_IR_MODEL_0 = 0,                     /*!< IR data process model type 0 */
+} esp_ipa_ir_model_t;
+
+/**
  * @brief GAMMA model type
  */
 typedef enum esp_ipa_aen_gamma_model {
@@ -136,6 +148,24 @@ typedef enum esp_ipa_aen_gamma_model {
 typedef enum esp_ipa_acc_blc_model {
     ESP_IPA_ACC_BLC_MODEL_0 = 0,              /*!< BLC model type 0 */
 } esp_ipa_acc_blc_model_t;
+
+/**
+ * @brief DPC data model type
+ */
+typedef enum esp_ipa_dpc_model {
+    ESP_IPA_DPC_MODEL_0 = 0,                  /*!< Use parameters of the nearest gain node, with optional debounce */
+    ESP_IPA_DPC_MODEL_1,                      /*!< Linearly interpolate parameters between neighboring gain nodes */
+} esp_ipa_dpc_model_t;
+
+/**
+ * @brief DPC dynamic correction method
+ *
+ * Values match ISP `esp_isp_dpc_dynamic_method_t` so metadata can be applied without conversion.
+ */
+typedef enum esp_ipa_dpc_dynamic_method {
+    ESP_IPA_DPC_DYNAMIC_METHOD_1 = 0,         /*!< Detects a pixel outside [min8 - low_threshold, max8 + high_threshold] */
+    ESP_IPA_DPC_DYNAMIC_METHOD_2 = 1,         /*!< Applies ratio screening followed by an estimate-based adaptive threshold test */
+} esp_ipa_dpc_dynamic_method_t;
 
 struct esp_ipa;
 struct esp_ipa_pipeline;
@@ -177,6 +207,10 @@ typedef struct esp_ipa_sensor {
     uint32_t step_ae_target_level;          /*!< Step Sensor AE target level */
 
     esp_ipa_sensor_focus_t *focus_info;     /*!< Sensor focus information, if sensor does not support setting focus, set to NULL */
+
+    uint32_t cur_saturation;                /*!< Current saturation, used to restore after leaving IR mode */
+
+    bool ir_led_on;                            /*!< Caller-supplied IR LED state. true: LED is on */
 } esp_ipa_sensor_t;
 
 /**
@@ -230,6 +264,10 @@ typedef struct esp_ipa_stats_af {
 
 /**
  * @brief ISP statistics for IPA.
+ *
+ * Callers of esp_ipa_pipeline_process() must upload real-time statistics every
+ * cycle. IPA metadata may change statistics parameters from configuration, but
+ * the statistics stream itself must not stop.
  */
 typedef struct esp_ipa_stats {
     uint64_t seq;                           /*!< ISP statistics sequence */
@@ -328,6 +366,7 @@ typedef struct esp_ipa_demosaic {
  * @brief LSC(lens shadow correction) meta data.
  */
 typedef struct esp_ipa_lsc {
+    bool enable;                                /*!< true: enable LSC, false: disable LSC */
     const isp_lsc_gain_t *gain_r;               /*!< LSC gain array for R channel */
     const isp_lsc_gain_t *gain_gr;              /*!< LSC gain array for GR channel */
     const isp_lsc_gain_t *gain_gb;              /*!< LSC gain array for GB channel */
@@ -357,6 +396,37 @@ typedef struct esp_ipa_af {
 
     uint32_t edge_thresh;                       /*!< AF edge threshold, definition higher than this value will be counted as a valid pixel for calculating AF result */
 } esp_ipa_af_t;
+
+/**
+ * @brief DPC(dynamic dead pixel correction) meta data.
+ *
+ * Each gain node may select method 1 or 2. Method 2 ratios and deviation
+ * factors are floating-point values in range [0, 1].
+ */
+typedef struct esp_ipa_dpc {
+    esp_ipa_dpc_dynamic_method_t method;            /*!< Dynamic correction method */
+    union {
+        struct {
+            uint8_t high_threshold;                 /*!< A pixel above max8 + high_threshold is a bright dead-pixel candidate (0-255) */
+            uint8_t low_threshold;                  /*!< A pixel below min8 - low_threshold is a dark dead-pixel candidate (0-255) */
+        } method_1;
+        struct {
+            float first_stage_upper_ratio;          /*!< Upper bound of the first-stage normal-pixel range, range [0, 1]; must be greater than first_stage_lower_ratio */
+            float first_stage_lower_ratio;          /*!< Lower bound of the first-stage normal-pixel range, range [0, 1] */
+            float bright_deviation_factor;          /*!< Second-stage bright-pixel sensitivity, range [0, 1] */
+            float dark_deviation_factor;            /*!< Second-stage dark-pixel sensitivity, range [0, 1] */
+        } method_2;
+    };
+} esp_ipa_dpc_t;
+
+/**
+ * @brief White light parameters
+ */
+typedef struct esp_ipa_wl {
+    uint8_t brightness;                     /*!< Fill light brightness, percent of the full brightness, 0 ~ 100. The LED
+                                                 output must be linear to it, the algorithm separates the light
+                                                 contribution from the ambient luma with the ratio of two levels */
+} esp_ipa_wl_t;
 
 /**
  * @brief IPA meta data, these data are calculated by IPA and configured to ISP hardware
@@ -398,6 +468,12 @@ typedef struct esp_ipa_metadata {
     esp_ipa_af_t af;                        /*!< AF parameters */
 
     uint32_t focus_pos;                     /*!< Focus position parameter */
+
+    esp_ipa_dpc_t dpc;                      /*!< DPC dynamic correction parameters */
+
+    bool ir_enable;                         /*!< true: IR mode on; false: normal mode */
+
+    esp_ipa_wl_t wl;                        /*!< White light parameters */
 } esp_ipa_metadata_t;
 
 /**
@@ -447,12 +523,31 @@ typedef struct esp_ipa_acc_sat {
 } esp_ipa_acc_sat_t;
 
 /**
+ * @brief Luma and saturation mapping data.
+ *
+ * Rows are ordered by increasing luma. The nearest row is used while luma is
+ * at or below the last row. A higher luma uses the color temperature table.
+ */
+typedef struct esp_ipa_acc_sat_luma {
+    float luma;                                 /*!< Environment luma */
+    uint32_t saturation;                        /*!< Saturation for this luma */
+} esp_ipa_acc_sat_luma_t;
+
+/**
  * @brief Color temperature and color correction matrix mapping data for auto color correction algorithm
  */
 typedef struct esp_ipa_acc_ccm_unit {
     uint32_t color_temp;                        /*!< Color temperature */
     esp_ipa_ccm_t ccm;                          /*!< ISP color correction matrix parameter */
 } esp_ipa_acc_ccm_unit_t;
+
+/**
+ * @brief CCM blend strength and gain mapping data for auto color correction algorithm
+ */
+typedef struct esp_ipa_acc_ccm_gain_lut {
+    float gain;                                 /*!< Camera sensor gain */
+    float strength;                             /*!< CCM blend strength s: output = (1-s)*I + s*ccm */
+} esp_ipa_acc_ccm_gain_lut_t;
 
 /**
  * @brief Color temperature and lens shadow correction parameters mapping data for auto color correction algorithm
@@ -463,13 +558,31 @@ typedef struct esp_ipa_acc_lsc_lut {
 } esp_ipa_acc_lsc_lut_t;
 
 /**
- * @brief Color temperature and lens shadow correction parameters mapping data in specific resolution for auto color correction algorithm
+ * @brief Sensor gain and LSC color-temperature table mapping for auto color correction algorithm
+ *
+ * Lookup order: select nearest gain node first, then nearest color temperature in that node.
+ * LSC parameters are taken directly from the selected table entry (no runtime generation).
+ */
+typedef struct esp_ipa_acc_lsc_gain_lut {
+    float gain;                                 /* Camera sensor gain */
+    const esp_ipa_acc_lsc_lut_t *ct_table;      /* Color temperature and LSC parameters mapping table */
+    uint32_t ct_table_size;                     /* Color temperature and LSC parameters mapping table size */
+} esp_ipa_acc_lsc_gain_lut_t;
+
+/**
+ * @brief LSC mapping data in specific resolution for auto color correction algorithm
+ *
+ * Compatibility:
+ * - Legacy: set `lsc_gain_table` / `lsc_gain_table_size` (CT → LSC), leave `gain_table` NULL
+ * - New: set `gain_table` / `gain_table_size` (gain → CT → LSC); preferred when non-NULL
  */
 typedef struct esp_ipa_acc_lsc {
     uint32_t width;                             /* Picture width */
     uint32_t height;                            /* Picture height */
-    const esp_ipa_acc_lsc_lut_t *lsc_gain_table;    /* Color temperature and lens shadow correction parameters mapping table */
-    uint32_t lsc_gain_table_size;               /* Color temperature and lens shadow correction parameters mapping table size */
+    const esp_ipa_acc_lsc_lut_t *lsc_gain_table;    /* Legacy CT and LSC parameters mapping table */
+    uint32_t lsc_gain_table_size;               /* Legacy CT and LSC parameters mapping table size */
+    const esp_ipa_acc_lsc_gain_lut_t *gain_table;   /* Sensor gain and LSC CT-table mapping table */
+    uint32_t gain_table_size;                   /* Sensor gain and LSC CT-table mapping table size */
 } esp_ipa_acc_lsc_t;
 
 /**
@@ -500,9 +613,42 @@ typedef struct esp_ipa_adn_dm {
  * @brief GAMMA value look-up table unit
  */
 typedef struct esp_ipa_aen_gamma_unit {
-    float luma;                                 /*!< Luma value */
+    float luma;                                 /*!< Luma value or backlight degree */
     esp_ipa_gamma_t gamma;                      /*!< GAMMA parameter */
 } esp_ipa_aen_gamma_unit_t;
+
+/**
+ * @brief Backlight enhancement configuration for auto enhancement algorithm
+ *
+ * Detection: low = sum(hist[low]) / sum(hist), high = sum(hist[high]) / sum(hist).
+ * Enable when low > low_hist_ratio_threshold, high > high_hist_ratio_threshold
+ * and env luma > env_luma_threshold.
+ * Anti-jitter: consecutive detect count must be > detect_count_threshold;
+ * count saturates at detect_count_threshold + detect_count_margin;
+ * low/high ratios are IIR-filtered by hist_ratio_filter.
+ */
+typedef struct esp_ipa_aen_gamma_backlight_config {
+    float low_hist_ratio_threshold;             /*!< Low-bin histogram ratio threshold */
+    float high_hist_ratio_threshold;            /*!< High-bin histogram ratio threshold */
+    float env_luma_threshold;                   /*!< Environment luma threshold for backlight detection */
+
+    uint8_t low_index_start;                    /*!< Low start index in histogram */
+    uint8_t low_index_end;                      /*!< Low end index in histogram */
+    uint8_t high_index_start;                   /*!< High start index in histogram */
+    uint8_t high_index_end;                     /*!< High end index in histogram */
+
+    const char *luma_env;                       /*!< Environment luma variable name */
+
+    uint16_t detect_count_threshold;            /*!< Anti-jitter: backlight on when detect count > this */
+    uint16_t detect_count_margin;               /*!< Anti-jitter: extra count above threshold; defaults to detect_count_threshold */
+    float hist_ratio_filter;                    /*!< Anti-jitter IIR filter coefficient for low/high ratios, range [0, 1] */
+
+    esp_ipa_aen_gamma_model_t model;            /*!< GAMMA model used in backlight mode */
+    float luma_min_step;                        /*!< Minimum backlight degree step to update GAMMA */
+
+    const esp_ipa_aen_gamma_unit_t *gamma_table; /*!< GAMMA look-up table keyed by backlight degree (luma field) */
+    uint32_t gamma_table_size;                  /*!< Backlight GAMMA look-up table size */
+} esp_ipa_aen_gamma_backlight_config_t;
 
 /**
  * @brief GAMMA parameter for auto enhancement algorithm
@@ -516,6 +662,8 @@ typedef struct esp_ipa_aen_gamma_config {
 
     const esp_ipa_aen_gamma_unit_t *gamma_table;    /*!< GAMMA value look-up table */
     uint32_t gamma_table_size;                  /*!< GAMMA value look-up table or extension value look-up table size */
+
+    const esp_ipa_aen_gamma_backlight_config_t *backlight; /*!< Backlight enhancement configuration */
 } esp_ipa_aen_gamma_config_t;
 
 /**
@@ -618,7 +766,8 @@ typedef struct esp_ipa_ian_config {
 typedef enum esp_ipa_awb_model {
     ESP_IPA_AWB_MODEL_0 = 0,                    /*!< Use gray world*/
     ESP_IPA_AWB_MODEL_1,                        /*!< Use color temperature indexing */
-    ESP_IPA_AWB_MODEL_2                         /*!< Zone classifier: per-subwindow CT-zone classification + temporal smoothing, with optional ref_point attraction / CT export */
+    ESP_IPA_AWB_MODEL_2,                        /*!< Zone classifier: per-subwindow CT-zone classification + temporal smoothing, with optional ref_point attraction / CT export */
+    ESP_IPA_AWB_MODEL_3                         /*!< Fixed CT: apply configured rg/bg as WBG and publish ct; no statistics */
 } esp_ipa_awb_model_t;
 
 /**
@@ -651,6 +800,8 @@ typedef struct esp_ipa_awb_zone {
     float rg_max;                               /*!< Inclusive upper bound on R/G */
     float bg_min;                               /*!< Inclusive lower bound on B/G */
     float bg_max;                               /*!< Inclusive upper bound on B/G */
+    uint32_t leave_count;                       /*!< Hits another zone must accumulate before this zone can be left. Both 0 keep the previous count comparison. Each of the 7 zone types has one pair; the first enabled entry of that type supplies it */
+    uint32_t enter_count;                       /*!< Hits this zone must accumulate before it can become current. Both 0 keep the previous count comparison. Each of the 7 zone types has one pair; the first enabled entry of that type supplies it */
     bool  enabled;                              /*!< If false this zone is skipped entirely */
 } esp_ipa_awb_zone_t;
 
@@ -667,6 +818,41 @@ typedef struct esp_ipa_awb_ct_point {
     float bg;                                   /*!< Measured/calibrated B/G at this CT */
     float radius;                               /*!< Chroma-distance attraction radius; <=0 disables snapping */
 } esp_ipa_awb_ct_point_t;
+
+/**
+ * @brief One fixed-CT illuminant preset (model 3).
+ */
+typedef struct esp_ipa_awb_fixed {
+    uint32_t ct;                                /*!< Color temperature (Kelvin) */
+    float rg;                                   /*!< Chromaticity R/G (> 0) */
+    float bg;                                   /*!< Chromaticity B/G (> 0) */
+} esp_ipa_awb_fixed_t;
+
+/**
+ * @brief Fixed-CT preset table for AWB model 3.
+ *
+ * JSON:
+ * @code
+ * "fixed_ct": {
+ *     "default_ct": 5000,
+ *     "presets": [
+ *         { "ct": 3000, "rg": 0.52, "bg": 0.58 },
+ *         { "ct": 5000, "rg": 0.56, "bg": 0.54 }
+ *     ]
+ * }
+ * @endcode
+ *
+ * Legacy single entry (`fixed_ct { ct, rg, bg }`) is equivalent to one preset with
+ * `default_ct = ct`. Runtime CT uses `ESP_IPA_AWB_S_CT` or `esp_ipa_awb_set_fixed_ct`.
+ * A Kelvin value on a preset is used as stored. A value between two presets is
+ * interpolated in mired (1000000 / Kelvin). A value outside the table is clamped
+ * to the nearest preset. process applies the cached gains directly.
+ */
+typedef struct esp_ipa_awb_fixed_cfg {
+    uint32_t default_ct;                        /*!< Initial CT (Kelvin); 0 = first preset */
+    const esp_ipa_awb_fixed_t *presets;         /*!< Calibrated CT → rg/bg table */
+    uint32_t presets_count;                     /*!< Number of entries in ::presets */
+} esp_ipa_awb_fixed_cfg_t;
 
 /**
  * @brief Auto white balance algorithm configuration
@@ -718,7 +904,17 @@ typedef struct esp_ipa_awb_config {
     float outlier_bg;                           /*!< Per-cell outlier gate: reject sub-window when |bg_c - prev_bg| > this; <=0 disables */
     float zone_hysteresis_ratio;                /*!< Zone-switch hysteresis: new winning zone accepted only when its IIR weight >= prev_zone_iir * this ratio; <=0 disables, 1.0 = equal, >1 = sticky */
     uint32_t zone_switch_count;                 /*!< Zone-switch debounce: candidate zone must repeat this many frames before replacing previous zone; <=1 disables */
+    float zone_switch_count_ratio;              /*!< Ref-box count ratio required to leave the current zone. The new box must reach home_count * ratio. <=0 uses 1.5 */
     uint32_t type_counter_max;                  /*!< Type-switch counter ceiling; reaching it clears other type counters and keeps this type at half ceiling */
+
+    /* Configuration parameters used in model_3 (fixed CT) */
+
+    esp_ipa_awb_fixed_cfg_t fixed_ct;           /*!< Preset table + default CT (JSON awb.fixed_ct { ... }) */
+
+    /* Optional model_2 startup seed; automatic AWB continues after initialization. */
+    bool startup_zone_enabled;                /*!< False preserves startup without preset gains/CT */
+    esp_ipa_awb_zone_type_t startup_zone;       /*!< Neutral zone UHCT..ULCT; first matching ref_point supplies CT and gains */
+    uint32_t startup_hold_frames;              /*!< Hold startup WBG for this many AWB-stat calls; 0 disables */
 } esp_ipa_awb_config_t;
 
 /**
@@ -733,6 +929,10 @@ typedef struct esp_ipa_acc_ccm_config {
 
     const esp_ipa_acc_ccm_unit_t *ccm_table;    /*!< Color correction matrix and color temperature mapping table */
     uint32_t ccm_table_size;                    /*!< Color correction matrix and color temperature mapping table size */
+
+    bool gain_lut_enable;                       /*!< Enable gain-based CCM strength LUT */
+    const esp_ipa_acc_ccm_gain_lut_t *gain_lut; /*!< Gain and CCM blend strength mapping table */
+    uint32_t gain_lut_size;                     /*!< Gain and CCM blend strength mapping table size */
 
     /* Configuration parameters used in model_1 */
 
@@ -753,13 +953,17 @@ typedef struct esp_ipa_acc_blc_config {
  * @brief Auto color correct algorithm configuration
  */
 typedef struct esp_ipa_acc_config {
-    const esp_ipa_acc_sat_t *sat_table;         /*!< Saturation and gain mapping table */
-    uint32_t sat_table_size;                    /*!< Saturation and gain mapping table size */
+    const esp_ipa_acc_sat_t *sat_table;         /*!< Saturation and color temperature mapping table */
+    uint32_t sat_table_size;                    /*!< Saturation and color temperature mapping table size */
+    const char *sat_luma_env;                   /*!< Luma variable for sat_luma_table. NULL disables it */
+    const esp_ipa_acc_sat_luma_t *sat_luma_table; /*!< Luma and saturation mapping table */
+    uint32_t sat_luma_table_size;               /*!< Luma and saturation mapping table size */
 
     const esp_ipa_acc_ccm_config_t *ccm;        /*!< Auto color correct matrix configuration */
 
-    const esp_ipa_acc_lsc_t *lsc_table;         /* Lens shadow correction gain array, color temperature and resolution mapping table */
-    uint32_t lsc_table_size;                    /* Lens shadow correction gain array, color temperature and resolution mapping table size */
+    const esp_ipa_acc_lsc_t *lsc_table;         /* LSC resolution table; each entry maps gain then color temperature to LSC parameters */
+    uint32_t lsc_table_size;                    /* LSC resolution table size */
+    float lsc_disable_gain;                     /*!< Disable LSC when sensor gain >= this value; <=0 means never disable by gain */
 
     const esp_ipa_acc_blc_config_t *blc;        /*!< Auto BLC configuration */
 
@@ -778,6 +982,28 @@ typedef struct esp_ipa_adn_config {
 
     bool enable_log;                            /*!< Enable auto denoising algorithm log */
 } esp_ipa_adn_config_t;
+
+/**
+ * @brief DPC parameter and gain mapping data
+ */
+typedef struct esp_ipa_dpc_unit {
+    uint32_t gain;                              /*!< Camera sensor gain, unit is 0.001 */
+    esp_ipa_dpc_t dpc;                          /*!< ISP DPC dynamic correction parameter */
+} esp_ipa_dpc_unit_t;
+
+/**
+ * @brief Dead pixel correction algorithm configuration
+ */
+typedef struct esp_ipa_dpc_config {
+    esp_ipa_dpc_model_t model;                  /*!< DPC data model type */
+
+    uint32_t debounce_gain;                     /*!< Model 0 switch debounce threshold, unit is 0.001; 0 disables */
+
+    const esp_ipa_dpc_unit_t *table;            /*!< DPC parameter and gain mapping table */
+    uint32_t table_size;                        /*!< DPC parameter and gain mapping table size */
+
+    bool enable_log;                            /*!< Enable DPC algorithm log */
+} esp_ipa_dpc_config_t;
 
 /**
  * @brief Auto enhancement algorithm configuration
@@ -800,6 +1026,18 @@ typedef struct esp_ipa_agc_luma_pwl {
     float env_luma;                             /*!< Environment luma breakpoint (maps to "env.luma.avg") */
     int8_t luma_shift;                          /*!< Target luma shift applied when env_luma matches */
 } esp_ipa_agc_luma_pwl_t;
+
+#define ESP_IPA_AGC_METER_TARGET_OFFSET_MIN       (-254.0f) /*!< Largest negative shift; JSON target plus offset is then clamped to 1..255 */
+#define ESP_IPA_AGC_METER_TARGET_OFFSET_MAX       (254.0f)  /*!< Largest positive shift; JSON target plus offset is then clamped to 1..255 */
+
+/**
+ * @brief Runtime AE luma weight table.
+ *
+ * Index matches AE statistics: index = x * ISP_AE_BLOCK_Y_NUM + y.
+ */
+typedef struct esp_ipa_agc_meter_luma_weight {
+    uint8_t weight[ISP_AE_REGIONS];             /*!< Per-block luma weight */
+} esp_ipa_agc_meter_luma_weight_t;
 
 /**
  * @brief Auto gain control algorithm configuration
@@ -837,6 +1075,9 @@ typedef struct esp_ipa_agc_config {
     const esp_ipa_agc_luma_pwl_t *luma_pwl;    /*!< PWL table: environment luma → target luma shift */
     uint32_t luma_pwl_size;                     /*!< PWL table size */
 
+    bool gain_only;                             /*!< When true, AGC only adjusts gain and keeps exposure fixed */
+    uint32_t fixed_exposure_time;               /*!< Fixed exposure time in microseconds when gain_only is true */
+
     bool enable_log;                            /*!< Enable auto gain control algorithm log */
 } esp_ipa_agc_config_t;
 
@@ -867,6 +1108,56 @@ typedef struct esp_ipa_atc_config {
 
     bool enable_log;                            /*!< Enable Auto sensor AE target level control algorithm log */
 } esp_ipa_atc_config_t;
+
+/**
+ * @brief White light algorithm state, published as int32_t environment variable "wl.state" every frame
+ */
+typedef enum esp_ipa_wl_state {
+    ESP_IPA_WL_STATE_DAY = 0,                   /*!< Day, fill light off */
+    ESP_IPA_WL_STATE_NIGHT_ENTER,               /*!< Night, turning on the fill light and measuring K */
+    ESP_IPA_WL_STATE_NIGHT,                     /*!< Night, fill light on */
+    ESP_IPA_WL_STATE_PROBE,                     /*!< Night, fill light dimmed or off to measure the ambient luma */
+} esp_ipa_wl_state_t;
+
+/**
+ * @brief White light lamp configuration
+ */
+typedef struct esp_ipa_wl_light_config {
+    uint32_t ct;                                /*!< Fill light color temperature, Kelvin; 0: unknown, AWB is not locked.
+                                                     Out of DAY, WL locks AWB to it by ESP_IPA_AWB_S_CT and releases
+                                                     it by ESP_IPA_AWB_S_RESET in DAY; only AWB model 2 supports it */
+} esp_ipa_wl_light_config_t;
+
+/**
+ * @brief White light enter night gate configuration
+ */
+typedef struct esp_ipa_wl_gate_config {
+    bool enable;                                /*!< Require gain and exposure near maximum to enter night */
+    float min_gain_of_max;                      /*!< Minimum cur_gain as a fraction of sensor max gain, 0 ~ 1 */
+    float min_exposure_of_max;                  /*!< Minimum cur_exposure as a fraction of sensor max exposure, 0 ~ 1 */
+} esp_ipa_wl_gate_config_t;
+
+/**
+ * @brief White light algorithm configuration
+ */
+typedef struct esp_ipa_wl_config {
+    bool enable;                                /*!< Enable white light algorithm, only takes effect at init; false: the
+                                                     module does nothing and the fill light stays off */
+    float enter_luma;                          /*!< Enter night when luma is below this value */
+    float exit_luma;                            /*!< Exit night: start probe when ambient luma is above this value */
+    float verify_ratio;                         /*!< Leave night when luma with light off is above enter_luma * verify_ratio */
+    float k_tolerance;                          /*!< Allowed measurement error of K as a fraction of K, 0 ~ 1; the threshold is max(enter_luma, k_tolerance * K) */
+    uint16_t enter_frames;                      /*!< Consecutive frames required to enter night */
+    uint16_t exit_frames;                       /*!< Consecutive frames required to start probe */
+    uint16_t settle_frames;                     /*!< Frames with unchanged gain and exposure regarded as AE stable */
+    uint16_t settle_max_frames;                 /*!< Maximum frames to wait for AE stable, and then for E stable */
+    float settle_tolerance;                     /*!< E regarded as stable when it stays within max(enter_luma, settle_tolerance * E) for settle_frames, 0 ~ 1 */
+    uint32_t probe_period_s;                    /*!< Probe in night when K was measured this long ago, recovers from an overestimated K; 0: disable */
+    esp_ipa_wl_light_config_t light;            /*!< Fill light configuration */
+    esp_ipa_wl_gate_config_t gate;              /*!< Enter night gate configuration */
+
+    bool enable_log;                            /*!< Enable white light algorithm log */
+} esp_ipa_wl_config_t;
 
 /**
  * @brief IPA extended configuration
@@ -908,6 +1199,89 @@ typedef struct esp_ipa_af_config {
 } esp_ipa_af_config_t;
 
 /**
+ * @brief Runtime AF sampling windows.
+ */
+typedef struct esp_ipa_af_windows {
+    isp_window_t windows[ISP_AF_WINDOW_NUM];    /*!< Current AF windows */
+} esp_ipa_af_windows_t;
+
+/**
+ * @brief Runtime AF window weights.
+ *
+ * Index matches AF statistics. Scoring uses definition * weight[i]
+ * and luminance * weight[i]. JSON weight_table is the reset value.
+ */
+typedef struct esp_ipa_af_window_weight {
+    uint8_t weight[ISP_AF_WINDOW_NUM];          /*!< Per-window AF weight */
+} esp_ipa_af_window_weight_t;
+
+/**
+ * @brief Night LSC table.
+ *
+ * Day keeps `acc.lsc`. This table replaces it while `ir_enable` is set.
+ * `disable_gain` <= 0 does not turn LSC off by gain. `disable_gain` is applied
+ * first. The four gain arrays are used only while LSC stays on.
+ * Each `isp_lsc_gain_t.val` is 8.8 fixed point: 256 is gain 1.0.
+ * JSON `scale` is applied when the table is generated: `1 + (gain - 1) * scale`.
+ * Omitting `scale` keeps the table. `scale` 0 stores a flat 1.0 table.
+ * `width` and `height` are the picture size this table was calibrated for.
+ * The array length must be the LSC grid for that size. Another picture size
+ * does not publish this table.
+ */
+typedef struct esp_ipa_ir_lsc {
+    float disable_gain;                         /*!< Turn LSC off when sensor gain is at least this value */
+    uint32_t width;                             /*!< Calibrated picture width */
+    uint32_t height;                            /*!< Calibrated picture height */
+    const isp_lsc_gain_t *gain_r;               /*!< Night LSC gain array for R */
+    const isp_lsc_gain_t *gain_gr;              /*!< Night LSC gain array for GR */
+    const isp_lsc_gain_t *gain_gb;              /*!< Night LSC gain array for GB */
+    const isp_lsc_gain_t *gain_b;               /*!< Night LSC gain array for B */
+    uint32_t lsc_gain_array_size;               /*!< Entries in each night gain array */
+} esp_ipa_ir_lsc_t;
+
+/**
+ * @brief IR model 0 configuration.
+ *
+ * Day compares environment luma with day_luma_threshold.
+ * Night multiplies luma by night_ir_factor, then compares with night_luma_threshold.
+ */
+typedef struct esp_ipa_ir_model0_config {
+    const char *luma_env;                       /*!< Environment luma variable. Missing variable means this frame has no luma */
+
+    float day_luma_threshold;                   /*!< Day environment luma threshold; bright when luma is greater */
+    uint32_t day_switch_night_time_us;          /*!< Wait after night color, saturation and IR-CUT are published, before night-leave timing starts, microseconds */
+    uint32_t day_keep_time_us;                  /*!< Dark must hold this long before leaving day, microseconds */
+
+    float night_ir_factor;                      /*!< Multiply environment luma at night */
+    float night_luma_threshold;                 /*!< Night environment luma threshold; bright when luma is greater */
+    uint32_t night_switch_day_time_us;          /*!< Transition time from night to day, microseconds */
+    uint32_t night_keep_time_us;                /*!< Bright must hold this long before leaving night, microseconds */
+
+    esp_ipa_awb_range_t night_awb;              /*!< AWB statistics window written when the switch to night starts */
+    esp_ipa_ccm_t night_ccm;                    /*!< CCM written when the switch to night starts */
+    float night_red_gain;                       /*!< Red gain written when the switch to night starts */
+    float night_blue_gain;                      /*!< Blue gain written when the switch to night starts */
+
+    const esp_ipa_denoising_bf_t *night_bf;     /*!< Night Bayer filter. NULL keeps ADN */
+    const esp_ipa_demosaic_t *night_demosaic;   /*!< Night demosaic. NULL keeps ADN */
+    const esp_ipa_sharpen_t *night_sharpen;     /*!< Night sharpen. NULL keeps AEN */
+    const esp_ipa_gamma_t *night_gamma;         /*!< Night gamma. NULL keeps AEN */
+    const uint32_t *night_contrast;             /*!< Night contrast, 128 is 1.0. NULL keeps AEN */
+    const esp_ipa_ir_lsc_t *night_lsc;          /*!< Night LSC table. NULL keeps ACC LSC */
+
+    bool enable_log;                            /*!< Enable IR algorithm log */
+} esp_ipa_ir_model0_config_t;
+
+/**
+ * @brief IR algorithm configuration.
+ */
+typedef struct esp_ipa_ir_config {
+    esp_ipa_ir_model_t model;                   /*!< IR data model type */
+
+    esp_ipa_ir_model0_config_t *model0_param;      /*!< Parameters used by model 0 */
+} esp_ipa_ir_config_t;
+
+/**
  * @brief IPA initialize configuration
  */
 typedef struct esp_ipa_config {
@@ -917,6 +1291,7 @@ typedef struct esp_ipa_config {
     bool enable_log;                            /*!< Enable Image process algorithm core function log */
 
     uint32_t version;                           /*!< Image process algorithm configuration parameters version */
+    const char *description;                    /*!< Configuration identifier from JSON description; required and unique per sensor when that sensor has multiple JSON files */
     const esp_ipa_ian_config_t *ian;            /*!< Image analyze configuration */
     const esp_ipa_agc_config_t *agc;            /*!< Auto gain control algorithm configuration */
     const esp_ipa_awb_config_t *awb;            /*!< Auto white balance algorithm configuration */
@@ -925,14 +1300,30 @@ typedef struct esp_ipa_config {
     const esp_ipa_aen_config_t *aen;            /*!< Auto enhancement algorithm configuration */
     const esp_ipa_af_config_t  *af;             /*!< Auto focus algorithm configuration */
     const esp_ipa_atc_config_t *atc;            /*!< Auto sensor AE target level control algorithm configuration */
+    const esp_ipa_dpc_config_t *dpc;            /*!< Dead pixel correction algorithm configuration */
+    const esp_ipa_ir_config_t  *ir;             /*!< IR algorithm configuration */
+    const esp_ipa_wl_config_t  *wl;             /*!< White light algorithm configuration */
 
     const esp_ipa_ext_config_t *ext;            /*!< Image extended configuration */
 } esp_ipa_config_t;
+
+struct esp_ipa_state;
 
 /**
  * @brief Image process algorithm operations
  */
 typedef struct esp_ipa_ops {
+    uint8_t type;                               /*!< IPA type: 0: no type,
+                                                               1: AGC,
+                                                               2: AF,
+                                                               3: AWB,
+                                                               4: ACC,
+                                                               5: IAN,
+                                                               6: WL,
+                                                               7: ADN,
+                                                               8: AEN,
+                                                               others: reserved */
+
     /**
      * @brief Initialize IPA, this function generally contains the following steps:
      *
@@ -952,8 +1343,56 @@ typedef struct esp_ipa_ops {
     void (*process)(struct esp_ipa *ipa, const esp_ipa_stats_t *stats, const esp_ipa_sensor_t *sensor, esp_ipa_metadata_t *metadata);
 
     /**
-     * @brief Free all resource allocated by IAP detect function.
+     * @brief Set IPA command
+     *
+     * @param ipa IPA pointer
+     * @param cmd Command ID includingt the data buffer size
+     * @param data Command data
+     *
+     * @return ESP_OK on success, otherwise an error code
      */
+    esp_err_t (*ioctl)(struct esp_ipa *ipa, uint32_t cmd, void *data);
+
+    /**
+     * @brief Write this module's computed state into @p state.
+     *
+     * NULL when the module has nothing to persist.
+     */
+    void (*state_get)(struct esp_ipa *ipa, struct esp_ipa_state *state);
+
+    /**
+     * @brief Check this module's slice of @p state.
+     *
+     * NULL when the module has nothing to persist. The pipeline calls this on
+     * every such module before any state_set.
+     */
+    esp_err_t (*state_check)(struct esp_ipa *ipa, const struct esp_ipa_state *state,
+                             const esp_ipa_sensor_t *sensor);
+
+    /**
+     * @brief Restore this module from @p state.
+     *
+     * Copy the state into the module and write this module's ISP parameters
+     * into @p metadata. Statistics are not used. state_check has already
+     * accepted @p state.
+     */
+    void (*state_set)(struct esp_ipa *ipa, const struct esp_ipa_state *state,
+                      const esp_ipa_sensor_t *sensor, esp_ipa_metadata_t *metadata);
+
+    /**
+     * @brief Free all resources allocated by IPA.
+     *
+     * Called for both detect-only objects (e.g. a later detect failed before
+     * `ipa->pipeline` is bound) and after init. Free only resources that were
+     * actually allocated by detect or by init.
+     *
+     * Detect-only cleanup: `ipa->pipeline` is NULL. Do not access the pipeline
+     * directly or indirectly here — including `esp_ipa_has_var` /
+     * `esp_ipa_get_*` / `esp_ipa_set_*`, which require a bound pipeline
+     * (`esp_ipa_get_*` / `esp_ipa_set_*` dereference `ipa->pipeline->map`
+     * unconditionally).
+     */
+
     void (*destroy)(struct esp_ipa *ipa);
 } esp_ipa_ops_t;
 
@@ -963,17 +1402,30 @@ typedef struct esp_ipa_ops {
 typedef struct esp_ipa {
     const char *name;                       /*!< IPA name */
     const esp_ipa_ops_t *ops;               /*!< IPA operations */
-    struct esp_ipa_pipeline *pipeline;      /*!< IPA pipeline */
+    struct esp_ipa_pipeline *pipeline;      /*!< Owning pipeline; NULL until create binds it (after all detects succeed) */
     void *priv;                             /*!< IPA private data */
 } esp_ipa_t;
+
+/**
+ * @brief IPA global variable maps.
+ *
+ * int32/float/ptr values are stored in independent typed maps and are not mixed.
+ */
+typedef struct esp_ipa_map {
+    void *int32_map;                        /*!< IPA global int32_t map object pointer */
+    void *float_map;                        /*!< IPA global float map object pointer */
+    void *ptr_map;                          /*!< IPA global void * map object pointer */
+} esp_ipa_map_t;
 
 /**
  * @brief Image process algorithm pipeline object
  */
 typedef struct esp_ipa_pipeline {
+    pthread_mutex_t mutex;                  /*!< IPA pipeline mutex */
     const esp_ipa_config_t *config;         /*!< IPA numbers */
     esp_ipa_t **ipa_array;                  /*!< IPA array */
-    void *map;                              /*!< IPA global map object pointer */
+    esp_ipa_map_t map;                      /*!< IPA global variable maps */
+    bool inited;                            /*!< True after a successful init */
 } esp_ipa_pipeline_t;
 
 #ifdef __cplusplus

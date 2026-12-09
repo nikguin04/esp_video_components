@@ -4,7 +4,11 @@ menu "Espressif Video Configuration"
         bool
         default n
 
-    config ESP_VIDEO_ENABLE_JPEG_VIDEO_DEVICE
+    config ESP_VIDEO_ENABLE_JPEG_ENC_VIDEO_DEVICE
+        bool
+        default n
+
+    config ESP_VIDEO_ENABLE_JPEG_DEC_VIDEO_DEVICE
         bool
         default n
 
@@ -18,6 +22,14 @@ menu "Espressif Video Configuration"
         depends on SOC_BITSCRAMBLER_SUPPORTED
 
     config ESP_VIDEO_ENABLE_DATA_PREPROCESSING
+        bool
+        default n
+    
+    config ESP_VIDEO_ENABLE_IRCUT_SUPPORT
+        bool
+        default n
+
+    config ESP_VIDEO_ENABLE_LED_SUPPORT
         bool
         default n
 
@@ -36,6 +48,19 @@ menu "Espressif Video Configuration"
 
             Recommended: Keep enabled during development, consider disabling
             for production builds where performance is critical.
+
+    config ESP_VIDEO_STREAM_STOP_DRAIN_FRAMES
+        int "Frames to wait after stream off before deleting ISP"
+        range 0 16
+        default 1
+        help
+            Sensor stream-off returns after the I2C write. The sensor stays in
+            HS until the current frame ends. Wait this many periods of the active
+            format before the ISP is deleted, so an in-flight frame can finish.
+
+            One frame covers a stop that takes effect at the end of the current
+            frame. Raise this when exposure stretches the frame past the mode fps.
+            Set this to 0 to skip the wait.
 
     menuconfig ESP_VIDEO_ENABLE_MIPI_CSI_VIDEO_DEVICE
         bool "Enable MIPI-CSI based Video Device"
@@ -77,9 +102,47 @@ menu "Espressif Video Configuration"
                 - Video buffer count must be greater than 1
 
                 Recommended: Keep enabled unless the application has to setup only one video buffer.
+
+        config ESP_VIDEO_ENABLE_MIPI_CSI_IRCUT_SUPPORT
+            bool "Enable MIPI-CSI IR-Cut Support"
+            default n
+            depends on CAMERA_IRCUT_DEVICE_USED
+            select ESP_VIDEO_ENABLE_IRCUT_SUPPORT
+            help
+                Enable IR-Cut control on the MIPI-CSI video device.
+
+                When enabled, the MIPI-CSI video device exposes ioctl commands
+                to switch the IR-Cut filter between day (visible light) and
+                night (infrared) modes.
+
+                Features:
+                - IR-Cut day/night mode switching via MIPI-CSI video device ioctl
+
+                Requirements:
+                - Fill the IR-Cut chip ID and GPIO pins in the esp_video_init
+                  configuration so the driver can probe the corresponding IR-Cut device.
+
+        config ESP_VIDEO_ENABLE_MIPI_CSI_LED_SUPPORT
+            bool "Enable MIPI-CSI LED Support"
+            default n
+            depends on CAMERA_LED_DEVICE_USED
+            select ESP_VIDEO_ENABLE_LED_SUPPORT
+            help
+                Enable supplemental LED control on the MIPI-CSI video device.
+
+                With MIPI-CSI IR-Cut support, the LED follows IR-CUT mode. Night mode
+                turns the LED on, and day mode turns it off.
+                With the IPA white light algorithm, the brightness follows the IPA
+                white light metadata.
+
+                Requirements:
+                - Select an LED driver.
+                - Fill the LED control pin in the esp_video_init configuration.
+                  gpio_en is passed through for drivers that use it. IR2835
+                  does not drive that pin.
     endif
 
-    config ESP_VIDEO_ENABLE_DVP_VIDEO_DEVICE
+    menuconfig ESP_VIDEO_ENABLE_DVP_VIDEO_DEVICE
         bool "Enable DVP based Video Device"
         depends on SOC_LCDCAM_CAM_SUPPORTED
         default y
@@ -179,6 +242,31 @@ menu "Espressif Video Configuration"
 
     if ESP_VIDEO_ENABLE_USB_UVC_VIDEO_DEVICE
 
+        config ESP_VIDEO_UVC_H264_BITRATE_BPS
+            int "Initial value of V4L2_CID_MPEG_VIDEO_BITRATE, in bps (0 = leave the camera alone)"
+            default 0
+            help
+                Starting value of the V4L2_CID_MPEG_VIDEO_BITRATE control on a UVC device,
+                applied through the UVC H.264 extension unit when an H.264 stream starts.
+
+                Leave it at 0 to use the camera default.
+
+                The value is absolute bits per second for whatever resolution the stream
+                negotiates so set accordingly.
+
+        config ESP_VIDEO_UVC_H264_GOP_SIZE
+            int "Initial value of V4L2_CID_MPEG_VIDEO_H264_I_PERIOD, in frames (0 = leave alone)"
+            default 0
+            help
+                Starting value of the V4L2_CID_MPEG_VIDEO_H264_I_PERIOD control on a UVC
+                device, in frames, converted to the extension unit's millisecond key-frame
+                period using the negotiated frame interval.
+
+                Every key frame carries the parameter sets a decoder needs to start, so a
+                camera's multi-second default leaves a joining viewer blank and makes loss
+                recovery unbounded. How short a period is worth its bitrate depends on the
+                application, so the default here is to change nothing.
+
         config USB_UVC_VIDEO_DEVICE_URB_SIZE
             int "USB UVC Video Device URB Size"
             default 10240
@@ -196,7 +284,7 @@ menu "Espressif Video Configuration"
                 Default is 10000ms (10 seconds).
     endif
 
-    config ESP_VIDEO_ENABLE_HW_H264_VIDEO_DEVICE
+    menuconfig ESP_VIDEO_ENABLE_HW_H264_VIDEO_DEVICE
         bool "Enable Hardware H.264 based Video Device"
         depends on IDF_TARGET_ESP32P4
         select ESP_VIDEO_ENABLE_H264_VIDEO_DEVICE
@@ -218,10 +306,10 @@ menu "Espressif Video Configuration"
             Best for: Video streaming, recording applications requiring
             efficient compression with minimal CPU impact.
 
-    config ESP_VIDEO_ENABLE_HW_JPEG_VIDEO_DEVICE
-        bool "Enable Hardware JPEG based Video Device"
+    config ESP_VIDEO_ENABLE_HW_JPEG_ENC_VIDEO_DEVICE
+        bool "Enable Hardware JPEG Encoder based Video Device"
         depends on SOC_JPEG_CODEC_SUPPORTED
-        select ESP_VIDEO_ENABLE_JPEG_VIDEO_DEVICE
+        select ESP_VIDEO_ENABLE_JPEG_ENC_VIDEO_DEVICE
         default n
         help
             Enable hardware-accelerated JPEG image compression video device support.
@@ -235,10 +323,32 @@ menu "Espressif Video Configuration"
             - Fast encoding speed
             - Standard JPEG format output
 
-            Available on ESP32-P4 and other chips with JPEG codec support.
+            Available on ESP32-P4/S31 and other chips with JPEG codec support.
 
             Best for: Image capture, surveillance systems, and applications
             requiring fast JPEG compression.
+
+    config ESP_VIDEO_ENABLE_HW_JPEG_DEC_VIDEO_DEVICE
+        bool "Enable Hardware JPEG Decode based Video Device"
+        depends on SOC_JPEG_CODEC_SUPPORTED
+        select ESP_VIDEO_ENABLE_JPEG_DEC_VIDEO_DEVICE
+        default n
+        help
+            Enable hardware-accelerated JPEG image decompression video device support.
+
+            Uses dedicated JPEG decoding hardware for efficient image decompression
+            with minimal CPU overhead.
+
+            Features:
+            - Hardware-accelerated decompression
+            - Low CPU usage
+            - Fast decoding speed
+            - Standard JPEG format input
+
+            Available on ESP32-P4/S31 and other chips with JPEG codec support.
+
+            Best for: Applications that receive JPEG streams and need raw pixel
+            formats for display or further processing.
 
     menuconfig ESP_VIDEO_ENABLE_ISP_VIDEO_DEVICE
         bool "Enable ISP based Video Device"
@@ -261,6 +371,36 @@ menu "Espressif Video Configuration"
             built-in ISP capabilities to avoid redundant processing.
 
     if ESP_VIDEO_ENABLE_ISP_VIDEO_DEVICE
+
+        choice ESP_VIDEO_ISP_DEVICE_HIST_SAMPLING_MODE
+            prompt "ISP Device Histogram Mode"
+            default ESP_VIDEO_ISP_DEVICE_HIST_SAMPLING_RGB
+            help
+                Select where the ISP device samples histogram statistics in the pipeline.
+
+                - RGB: Sample after Demosaic; results are not affected by later RGB-domain
+                  processing such as AWB, CCM and GAMMA.
+                - YUV_Y: Sample after RGB2YUV; results reflect the image after RGB-domain
+                  processing (e.g. AWB, CCM, GAMMA).
+
+        config ESP_VIDEO_ISP_DEVICE_HIST_SAMPLING_RGB
+            bool "RGB Histogram Sampling Mode"
+            help
+                Sample histogram in RGB after the Demosaic node.
+
+                At this point AWB, CCM, GAMMA and other later RGB-domain modules have not
+                been applied, so the histogram is unaffected by those modules. Prefer this
+                when GAMMA correction needs statistics from the pre-processed RGB image.
+
+        config ESP_VIDEO_ISP_DEVICE_HIST_SAMPLING_YUV_Y
+            bool "YUV_Y Histogram Sampling Mode"
+            help
+                Sample histogram on the Y channel after the RGB2YUV node.
+
+                The statistics include the effect of prior RGB-domain processing such as
+                AWB, CCM and GAMMA. Prefer this when GAMMA correction should be driven by
+                the post-processed image appearance.
+        endchoice
 
         config ESP_VIDEO_ENABLE_ISP_PIPELINE_CONTROLLER
             bool "Enable ISP Pipeline Controller"
@@ -310,6 +450,30 @@ menu "Espressif Video Configuration"
                     - Compatible autofocus motor hardware
                     - AF algorithm enabled in IPA configuration
         endif
+
+        config ESP_VIDEO_DISABLE_ISP_ERROR_INTERRUPT
+            bool "Disable ISP Error Interrupt"
+            default y
+            help
+                Disable the ISP error interrupt.
+
+                When this option is enabled, the ISP hardware error interrupt will be disabled,
+                and error conditions will not trigger error interrupts or their associated log output.
+                This can help reduce frequent error log messages from the ISP in scenarios
+                where recurring recoverable errors are expected.
+
+                Note: Frequent ISP error logs may cause heavy printing and in some cases
+                may trigger the hardware watchdog timer, leading to unwanted device resets.
+                If you observe frequent ISP error log spam during development, it is strongly
+                recommended to enable this option to suppress error interrupts and avoid
+                unintentional system resets.
+
+                Recommendation:
+                - Enable this option during development or debugging if you encounter
+                frequent ISP error printing causing instability.
+                - For production, evaluate your hardware and error frequency—keep this
+                option disabled to catch and log real errors unless you have confirmed
+                your system is stable and wish to fully suppress ISP error interrupts and logs.
     endif
 
     config ESP_VIDEO_ENABLE_CAMERA_MOTOR_CONTROLLER
@@ -324,6 +488,17 @@ menu "Espressif Video Configuration"
 
             Required for camera modules with autofocus capabilities.
             Disable if using only fixed-focus lenses.
+
+    config ESP_VIDEO_USE_CUSTOMIZED_ESP_H264_VERSION
+        bool "Use Customized esp_h264 Version"
+        default n
+        help
+            When disabled, use the esp_h264 version defined in
+            esp_video/idf_component.yml.
+
+            When enabled, ignore the esp_h264 version in
+            esp_video/idf_component.yml, and use the esp_h264 version
+            defined in another component's or main's idf_component.yml.
 
     rsource "./src/data_reprocessing/Kconfig.data_reprocessing"
 endmenu

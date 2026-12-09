@@ -1,9 +1,138 @@
 ## Unreleased
 
+- `examples/simple_video_server` requests YUV422 (UYVY, BT.709) only when the sensor outputs RAW8, RAW10, or RAW12. The ISP converts that RAW to UYVY before JPEG encoding, and the live stream uses the same frame. Sensors that already output YUV, RGB, or JPEG keep the current format
+- Moved the MIPI-CSI, DVP and SPI device interface tables and the video buffer bookkeeping into internal RAM. `esp_video_device_common_on_get_new_trans()` and `esp_video_device_common_on_trans_finished()` read those two objects while `CONFIG_CAM_CTLR_*_ISR_CACHE_SAFE` lets the callbacks run during a flash write. Only those two objects are covered. Frame buffers keep their requested memory
+- Automatically refreshed sensor configuration parameters in the ISP pipeline controller after MIPI-CSI stream on
+- Supported `esp_video_isp_pipeline_deinit()` and `esp_video_isp_pipeline_init()` while the application keeps the camera device open. Capture format and buffers stay valid, so streaming can continue across the restart
+- Added `examples/manual_exp_gain` to preview on a MIPI DSI panel through `esp_board_manager` and set exposure/gain from the serial console with AGC off
+- Fixed `examples/manual_exp_gain` to use only `V4L2_CID_EXPOSURE_ABSOLUTE` for exposure and to release mmap buffers after the capture task exits
+- Enabled ESP32-S3 DVP YUV422 YUYV to RGB565 format conversion when `CAM_CTRL_DVP_ENABLE` is selected (ESP-IDF >= 5.5.2)
+- Added `examples/fast_startup/nvs` to keep IPA state in NVS across power off, save the first frame on the next boot to the SD card, and rewrite NVS only when brightness or color temperature has changed beyond a threshold
+- Added `examples/software_aov/deep_sleep` and `examples/software_aov/light_sleep` (ESP-IDF >= 5.5.2), a software AOV flow rather than hardware-native AOV. The application captures one frame per cycle and sleeps for a menuconfig interval in milliseconds, so the same schedule can run on MIPI-CSI, DVP, or another camera interface. Successive frames are separated by that sleep and restart gap. The examples cover low-rate capture and sleep only, not recognition or analysis. Deep sleep restores IPA state from RTC memory after timer wakeup; light sleep keeps that state in RAM and reapplies it on the next STREAMON. If light sleep fails while the stream is on, it stops the stream before releasing buffers
+
+## 2.6.0
+
+- Set the focus step to one code when AF is enabled and the camera has no focus motor; skip focus motor ioctls on the stub path so logs are not flooded
+- Added ISP pipeline AWB `set_awb_ct` / `set_awb_reset` (model 2 resumes stats; model 3 restores `default_ct`)
+- Added ISP pipeline AF `set/get_af_windows`, `set/get_af_window_weight`, and `reset_af` (coordinates are statistics-window pixels; edges 0..4094; caller keeps windows inside the active frame)
+- Added ISP pipeline AGC `set/get_agc_meter_luma_weight`, `reset_agc_meter_weight`, and `set/get_agc_meter_target_offset`
+- Meter / AF / AWB runtime APIs return `ESP_ERR_INVALID_STATE` when the ISP pipeline controller is not initialized (not when the stream is merely idle)
+- Added `ae_meter` serial `win` / `del win` / `winw` / `aew`; demo maps windows to AE weights and AF windows
+- Added `ae_meter` serial `scan ct` and `scan ae` sweeps with start, end, signed step, and dwell time in milliseconds
+- Added `touch_3a` LCD touch demo for AWB CT buttons, AE+AF tap focus, SUN+ meter boost, and RST
+- Added `V4L2_CID_USER_ESP_ISP_DPC_DYNAMIC` and ISP pipeline control to apply IPA DPC metadata to hardware
+- Added camera-side encoder controls for the USB UVC H.264 passthrough path, over the UVC
+  H.264 payload specification's Extension Unit and the Camera Terminal, exposed as standard
+  V4L2 controls
+    - Added `ESP_VIDEO_UVC_H264_BITRATE_BPS` and `ESP_VIDEO_UVC_H264_GOP_SIZE`, which set the
+      initial value of two of these controls and both default to 0, leaving the camera's own
+      settings alone
+    - `VIDIOC_QUERY_EXT_CTRL` reports the bitrate range read from the camera once a stream is open
+    - Bitrate, rate-control mode and QP limits are changed mid-stream through the payload
+      specification's runtime controls (`UVCX_BITRATE_LAYERS`, `UVCX_RATE_CONTROL_MODE`,
+      `UVCX_QP_STEPS_LAYERS`) where the camera implements them, so no stream restart is needed
+- Updated the USB UVC device to open the stream with the format V4L2 selected instead of the
+  camera's first frame descriptor
+- Updated to use usb_host_uvc v2.6.x
+- Fixed the USB UVC teardown abandoning the stream when `uvc_host_stream_stop()` reports an
+  error, which left the framework and the driver disagreeing about whether the stream was running
+- Added `V4L2_CID_IRCUT_MODE` and IR-CUT initialization for the MIPI-CSI video device
+    - `esp_video_init_ircut_config_t` supplies the IR-CUT chip and GPIO pins on CSI init
+    - ISP pipeline applies IPA IR metadata to the camera through `V4L2_CID_IRCUT_MODE`
+- Added supplemental LED initialization for the MIPI-CSI video device
+    - `esp_video_init_led_config_t` supplies the LED GPIO pins on CSI init
+    - `gpio_en` is passed to the LED driver. IR2835 does not drive it; a later driver may
+    - `V4L2_CID_IR_LED_BRIGHTNESS` sets the IR LED brightness
+    - The ISP pipeline turns the LED on with night IR-CUT mode and off with day IR-CUT mode. IR-CUT is an electromagnetic device and its switching time cannot be controlled, so the LED is switched independently of the IR-CUT
+    - `esp_ipa_sensor_t::ir_led_on` follows the brightness read at init and each successful LED ioctl, so IPA checks AWB G/R only while the IR LED is on
+    - CSI deinit keeps the LED handle until the driver has driven the control pin low
+    - `esp_video_init_led_config_t::type` selects the LED driver, e.g. `ESP_CAM_LED_HW_TYPE_LEDC` for TCJ60; the default is `ESP_CAM_LED_HW_TYPE_GPIO`
+    - With the IPA white light algorithm, the ISP pipeline scales the white light brightness (percent) to the LED range and applies it through `V4L2_CID_IR_LED_BRIGHTNESS`
+    - MIPI-CSI LED support no longer depends on MIPI-CSI IR-Cut support, so the white light LED can be used without an IR-Cut device
+- Added APIs to save and restore IPA pipeline state for fast startup
+    - `esp_video_isp_pipeline_get_ipa_state()` reads the computed IPA state while the ISP pipeline is initialized
+    - `esp_video_isp_pipeline_set_ipa_state()` writes a saved state to the ISP and camera. Call it after the pipeline is initialized and before `VIDIOC_STREAMON` of the frame that must use the restored parameters
+    - The same `esp_ipa_state_t` and the same IPA configuration, width and height are required between the two calls. A version or CRC mismatch returns `ESP_ERR_INVALID_VERSION` or `ESP_ERR_INVALID_CRC`
+- Added `examples/fast_startup/deep_sleep` to store IPA state in RTC memory across deep sleep and save the first frame after wakeup to the SD card
+- Updated `esp_video_isp_pipeline_get_env_int32()` and `esp_video_isp_pipeline_get_env_float()` to look up typed IPA variables
+- Updated the minimum camera exposure value in the `examples/v4l2_cmd/README.md`.
+- Added I3C as one of the options for SCCB
+- Fixed a rare ISP data type error, hnum/vnum setting error and input FIFO overflow when the sensor is still sending the current frame at stream-off. The capture controller now stops first, and the in-flight frame is drained for `ESP_VIDEO_STREAM_STOP_DRAIN_FRAMES` periods of the current format before the ISP is deleted. The default is 1. Set it to 0 to skip the wait.
+- Fixed MIPI-CSI input color on ESP32-P4 revisions below v3.0 with ESP-IDF v5.5.6 or later. These versions expect the CSI input format to match the ISP output, so the capture path no longer reports the sensor format as the CSI input
+
+## 2.5.0
+
+- Added ISP pipeline APIs to enumerate and switch IPA JSON configurations at runtime
+    - ``esp_video_isp_pipeline_enum_ipa_configs()`` enumerates configurations of the same sensor
+    - ``esp_video_isp_pipeline_set_ipa_config()`` rebuilds the live IPA pipeline from a new configuration
+- Added ``VIDIOC_ENUM_SENSOR_FMT`` to enumerate camera sensor output formats
+    - Recommended flow: enumerate/set sensor format first, then use standard ``VIDIOC_ENUM_FMT`` / ``VIDIOC_S_FMT`` for device output formats and capture
+    - ``VIDIOC_S_SENSOR_FMT`` now fails with ``ESP_ERR_INVALID_STATE`` (``EBUSY``) if video buffers are allocated; free them with ``VIDIOC_REQBUFS`` count=0 first
+- Added DVP YUV422 YUYV to RGB565 format conversion via ``VIDIOC_ENUM_FMT`` / ``VIDIOC_S_FMT``
+    - Conversion is supported only when the sensor output is YUV422 YUYV, not UYVY
+    - Converted RGB565 is big-endian (``V4L2_PIX_FMT_RGB565X``), not little-endian (``V4L2_PIX_FMT_RGB565``)
+    - The feature is disabled if the `CAM_CTRL_DVP_ENABLE` option is selected and ESP-IDF version >= 5.5.2
+- Added functions to get IPA environment variables as int32_t or float
+- Added options to enable or disable MIPI-CSI event handling and configure the behavior for different targets
+- Added automatic transformation of YUV sensor data to the target YUV format
+- Added an option to use a customized esp_h264 version instead of the version defined in `esp_video/idf_component.yml`
+
+- Updated to use esp_cam_sensor v2.6.x
+- Updated to use esp_ipa v2.4.x
+- Updated to use esp_h264 v1.4.x
+
+- Disabled MIPI-CSI event handling by default in the example_video_common component
+    - Some sensors or video transform modules do not support stopping and restarting the stream, so this feature cannot be enabled by default. Unexpected events may restart these components and prevent some users from receiving images.
+    - If you use MIPI-CSI event handling, please enable the related options manually or add them to sdkconfig.defaults
+
+## 2.4.1
+
+- Fixed ISP driver compatibility when `ESP_VIDEO_DISABLE_ISP_ERROR_INTERRUPT` is enabled
+- Fixed unclear error codes returned by some functions
+- Fixed compilation warning in ISP video device
+- Improved compatibility with different versions of the MIPI-CSI driver
+    - If the esp-idf version does not support MIPI-CSI error events, the commands VIDIOC_SUBSCRIBE_EVENT, VIDIOC_UNSUBSCRIBE_EVENT, and VIDIOC_DQEVENT are not available.
+      Therefore, applications should avoid calling these commands or any related functions.
+    - In esp-idf v5.5.6 and certain earlier intermediate versions, the MIPI-CSI driver was refactored to add support for format transformation. As a result, the capability macro `ESP_VIDEO_CSI_DEVICE_CONV_FORMAT` should be enabled in these versions.
+
+## 2.4.0
+
+- H.264 video device now supports setting parameters after streaming has started
+- Added a control ID to enable or disable ISP bypass mode when both the input and output formats are RAW8
+- Added functions to enable or disable AGC and to retrieve the current AGC status
+- Added spiram no encryption used when flash encryption used
+- Added support for configuring and retrieving the frames per second (FPS) setting on the H.264 video device
+- Added support for the VIDIOC_SUBSCRIBE_EVENT, VIDIOC_UNSUBSCRIBE_EVENT, and VIDIOC_DQEVENT commands.
+    - Supports the V4L2_EVENT_ESP_MIPI_CSI_ERROR event type
+    - Provided common example functions for event tracing
+    - Only MIPI-CSI video device support this command
+- Added VIDIOC_RESTART commands to restart video device if some hardware issues trigger
+    - Only MIPI-CSI video device support this command
+- Added the `ESP_VIDEO_DISABLE_ISP_ERROR_INTERRUPT` option to help prevent unwanted hardware watchdog resets caused by frequent ISP error interrupts
+- Added a function to dump ISP statistics data while the IPA task is running
+- Added a function to configure the AWB, AE, AF, and Histogram windows
+- Added functions to set and retrieve the minimum and maximum exposure values
+
+- Fixed a warning related to the ISP AWB subwindow during initialization
+- Update to use esp_cam_sensor v2.4.x
+
+## 2.3.0
+
 - Added information about the document system to README.md.
 - Added a common camera interface module to manage MIPI-CSI, DVP, and SPI video devices globally
+- Added an M2M example to demonstrate the performance of capture and M2M video devices. This example implements three test cases:
+    - Capture a video stream and encode it using either the JPEG or H.264 encoder
+    - Capture a JPEG stream and decode it using the JPEG decoder
+    - Capture a video stream, decode it using the JPEG decoder, and then encode it using the H.264 encoder
+- Added JPEG hardware decode video device
+
+- MIPI-CSI video device now supports swapping the endianness for 32-bit (u32) data
+- Use function calls instead of relying on global data
+    - Enabling the options `CAMERA_SENSOR_MOTOR_DETECT_METHOD_STATIC_STORE` and `ESP_IPA_DETECT_METHOD_STATIC_STORE` now prevents unused functions from being linked into the firmware
 
 - Fixed a compilation issue with the ioctl macro definitions in certain cases
+- Fixed ISP processor clock frequency being hardcoded to 80 MHz regardless of the selected clock source; `clk_hz` is now derived from `clk_src` (XTAL → 40 MHz, PLL160 → 160 MHz, PLL240 → 240 MHz) to prevent FIFO overflow errors
+- Fixed an issue where USB UVC video device queue buffers were not handled correctly after streaming was stopped.
 
 ## 2.2.0
 

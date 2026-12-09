@@ -1,5 +1,6 @@
 {
     "version": 1,
+    "description": "0",
     "test_apps_dummy":
     {
         "ext":
@@ -221,11 +222,14 @@
             "outlier_rg": 0.0,
             "outlier_bg": 0.0,
             "zone_hysteresis_ratio": 0.0,
+            "zone_switch_count_ratio": 1.5,
             "zones": [
                 {
                     "type": "mct",
                     "rg": { "min": 0.45, "max": 0.70 },
                     "bg": { "min": 0.45, "max": 0.70 },
+                    "leave_count": 4,
+                    "enter_count": 8,
                     "enabled": true
                 }
             ],
@@ -323,7 +327,17 @@
                             1.5, 1.5, 1.5
                         ]
                     }
-                ]
+                ],
+                "gain_lut":
+                {
+                    "enable": true,
+                    "table":
+                    [
+                        { "gain": 1.0,  "strength": 1.0 },
+                        { "gain": 8.0,  "strength": 0.5 },
+                        { "gain": 16.0, "strength": 0.0 }
+                    ]
+                }
             },
             "lsc":
             {
@@ -544,6 +558,52 @@
                 }
             ]
         },
+        "dpc":
+        {
+            "model": 0,
+            "debounce_gain": 0,
+            "table":
+            [
+                {
+                    "gain": 1.0,
+                    "param":
+                    {
+                        "method": 1,
+                        "high_threshold": 4,
+                        "low_threshold": 4
+                    }
+                },
+                {
+                    "gain": 2.0,
+                    "param":
+                    {
+                        "method": 1,
+                        "high_threshold": 8,
+                        "low_threshold": 8
+                    }
+                },
+                {
+                    "gain": 4.0,
+                    "param":
+                    {
+                        "method": 1,
+                        "high_threshold": 16,
+                        "low_threshold": 12
+                    }
+                },
+                {
+                    "gain": 8.0,
+                    "param":
+                    {
+                        "method": 2,
+                        "first_stage_upper_ratio": 1.0,
+                        "first_stage_lower_ratio": 0.5,
+                        "bright_deviation_factor": 0.5,
+                        "dark_deviation_factor": 0.5
+                    }
+                }
+            ]
+        },
         "aen":
         {
             "gamma":
@@ -578,7 +638,48 @@
                             32, 48, 56, 64, 72, 80, 96, 112, 128, 144, 160, 176, 192, 240, 248, 255
                         ]
                     }
-                ]
+                ],
+                "backlight":
+                {
+                    "low_hist_ratio_threshold": 0.2,
+                    "high_hist_ratio_threshold": 0.15,
+                    "env_luma_threshold": 5.0,
+                    "low_index":
+                    {
+                        "start": 0,
+                        "end": 4
+                    },
+                    "high_index":
+                    {
+                        "start": 14,
+                        "end": 15
+                    },
+                    "luma_env": "dummy_backlight_env_luma",
+                    "detect_count_threshold": 2,
+                    "hist_ratio_filter": 1.0,
+                    "model": 0,
+                    "luma_min_step": 0.05,
+                    "use_gamma_param": false,
+                    "table":
+                    [
+                        {
+                            "luma": 0.35,
+                            "gamma_param": 1.0,
+                            "y":
+                            [
+                                50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 255
+                            ]
+                        },
+                        {
+                            "luma": 0.70,
+                            "gamma_param": 1.0,
+                            "y":
+                            [
+                                70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200, 210, 255
+                            ]
+                        }
+                    ]
+                }
             },
             "sharpen":
             [
@@ -819,6 +920,50 @@
         "customized_ipa_1":
         {
             "name": "esp_ipa_customized_1"
+        },
+        "ir":
+        {
+            "model": 0,
+            "model0_param":
+            {
+                "luma_env": "ir_env_luma",
+                "day_luma_threshold": 50.0,
+                "day_switch_night_time_us": 0,
+                "day_keep_time_us": 4294967295,
+                "night_ir_factor": 10.0,
+                "night_luma_threshold": 50.0,
+                "night_switch_day_time_us": 0,
+                "night_keep_time_us": 4294967295,
+                "night_awb":
+                {
+                    "green":
+                    {
+                        "max": 255,
+                        "min": 0
+                    },
+                    "rg":
+                    {
+                        "max": 1.5,
+                        "min": 0.5
+                    },
+                    "bg":
+                    {
+                        "max": 1.5,
+                        "min": 0.5
+                    }
+                },
+                "night_ccm":
+                {
+                    "matrix":
+                    [
+                        1.0, 0.0, 0.0,
+                        0.0, 1.0, 0.0,
+                        0.0, 0.0, 1.0
+                    ]
+                },
+                "night_red_gain": 1.0,
+                "night_blue_gain": 1.0
+            }
         }
     }
 }

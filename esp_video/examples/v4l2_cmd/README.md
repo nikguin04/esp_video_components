@@ -17,7 +17,7 @@ This example provides a command-line interface for controlling V4L2 video device
 
 ### Supported Commands
 
-- **v4l2-ctl**: Main command for controlling V4L2 video devices (list devices, query info, set controls, capture frames, format conversion)
+- **v4l2-ctl**: Main command for controlling V4L2 video devices (list devices, query info, set controls, enumerate/set sensor formats, capture frames, format conversion)
 - **v4l2-bf**: Control Bayer filter (BF) for ISP devices
 - **v4l2-ccm**: Control color correction matrix (CCM) for ISP devices
 - **v4l2-gamma**: Control gamma correction for ISP devices
@@ -96,11 +96,56 @@ v4l2-ctl --list-formats [OPTIONS]
 - Lists all pixel formats supported by the device
 - For memory-to-memory (M2M) devices, shows both capture and output formats
 - Format information includes pixel format fourcc codes
+- The listed formats depend on the **current sensor format**. Use `--list-sensor-formats` / `--set-sensor-format` first when you need another sensor mode
 
 **Example:**
 ```
 v4l2-ctl --list-formats
 v4l2-ctl --list-formats -d /dev/video0
+```
+
+#### 3.1 --list-sensor-formats
+
+Display all camera sensor output formats supported by the driver.
+
+**Syntax:**
+```
+v4l2-ctl --list-sensor-formats [OPTIONS]
+```
+
+**Options:**
+- `-d, --device <dev>`: Specify the device to query. Default: `/dev/video0`
+
+**Description:**
+- Lists sensor register modes (`esp_cam_sensor_format_t`), including name, resolution and FPS
+- This is independent from `--list-formats`, which lists device/V4L2 output formats for the current sensor mode
+
+**Example:**
+```
+v4l2-ctl --list-sensor-formats
+```
+
+#### 3.2 --set-sensor-format
+
+Select a camera sensor output format by index from `--list-sensor-formats`.
+
+**Syntax:**
+```
+v4l2-ctl --set-sensor-format=<index> [OPTIONS]
+```
+
+**Options:**
+- `-d, --device <dev>`: Specify the device to control. Default: `/dev/video0`
+
+**Description:**
+- Sets the sensor format before enumerating/configuring V4L2 formats
+- Can be combined with `--list-formats` or capture options such as `--stream-to`
+- Fails if capture buffers are already allocated; free them first with `VIDIOC_REQBUFS` count=0
+
+**Examples:**
+```
+v4l2-ctl --set-sensor-format=0 --list-formats
+v4l2-ctl --set-sensor-format=1 --set-fmt-video=width=1280,height=720,pixelformat=RGBP --stream-mmap=2 --stream-count=1 --stream-to=/sdcard/frame.raw
 ```
 
 #### 4. -c/--set-ctrl
@@ -345,10 +390,10 @@ Navigate to **Espressif Camera Sensors Configurations**:
    
    ```
    Example Video Initialization Configuration  --->
-       [*] Use Pre-initialized SCCB(I2C) Bus for All Camera Sensors And Motors
-           (0) SCCB(I2C) Port Number
-           (8) SCCB(I2C) SCL Pin
-           (7) SCCB(I2C) SDA Pin
+       [*] Use Pre-initialized SCCB Bus for All Camera Sensors And Motors
+           (0) SCCB Port Number
+           (8) SCCB SCL Pin
+           (7) SCCB SDA Pin
    ```
 
 4. **Select target camera sensors:**
@@ -403,7 +448,7 @@ When running this example, you should see output similar to this in the serial m
 I (1241) main_task: Started on CPU0
 I (1251) esp_psram: Reserving pool of 32K of internal memory for DMA/internal allocations
 I (1251) main_task: Calling app_main()
-I (1251) example_init_video: MIPI-CSI camera sensor I2C port=0, scl_pin=8, sda_pin=7, freq=100000
+I (1251) example_init_video: MIPI-CSI camera sensor SCCB port=0, scl_pin=8, sda_pin=7, freq=100000
 I (1251) sc2336: Detected Camera sensor PID=0xcb3a
 
 Type 'help' to get the list of commands.
@@ -466,16 +511,23 @@ Format Video Capture:
 Controls
 
                            Gain 0x00980913 (intmenu)    : min=0 max=192 step=1 default=0
-                       Exposure 0x00980911 (int)        : min=8 max=1244 step=1 default=894
+                       Exposure 0x00980911 (int)        : min=1 max=1244 step=1 default=894
                 Group Operation 0x009a092a (u8)         : min=0 max=255 step=1 default=0
-        Exposure Time, Absolute 0x009a0902 (int)        : min=2 max=332 step=1 default=238
+        Exposure Time, Absolute 0x009a0902 (int)        : min=1 max=332 step=1 default=238
                   Vertical Flip 0x00980915 (int)        : min=0 max=1 step=1 default=0
 ```
 
 #### List Supported Formats
 
 ```
-video:> v4l2-ctl --list-formats
+video:> v4l2-ctl --list-sensor-formats
+ioctl: VIDIOC_ENUM_SENSOR_FMT
+
+	[0]: MIPI_2lane_24Minput_RAW10_1280x720_30fps 1280x720 @30fps format=10
+	[1]: MIPI_2lane_24Minput_RAW10_1920x1080_30fps 1920x1080 @30fps format=10
+
+video:> v4l2-ctl --set-sensor-format=0 --list-formats
+Set sensor format[0]: MIPI_2lane_24Minput_RAW10_1280x720_30fps 1280x720 @30fps
 ioctl: VIDIOC_ENUM_FMT
 	Type : Video Capture
 
