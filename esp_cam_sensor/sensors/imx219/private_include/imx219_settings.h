@@ -15,16 +15,8 @@ extern "C" {
 #include "imx219_regs.h"
 #include "imx219_types.h"
 
-// TODO: NONE OF THESE ARE EDITED YET
-#define BIT(nr)                                    (1UL << (nr))
 #define IMX219_IDI_CLOCK_RATE_1920x1080_30FPS      (81666700ULL)
 #define IMX219_MIPI_CSI_LINE_RATE_1920x1080_30FPS  (IMX219_IDI_CLOCK_RATE_1920x1080_30FPS * 5)
-#define IMX219_8BIT_MODE                           (0x18)
-#define IMX219_10BIT_MODE                          (0x1A)
-#define IMX219_MIPI_CTRL00_CLOCK_LANE_GATE         BIT(5)
-#define IMX219_MIPI_CTRL00_LINE_SYNC_ENABLE        BIT(4)
-#define IMX219_MIPI_CTRL00_BUS_IDLE                BIT(2)
-#define IMX219_MIPI_CTRL00_CLOCK_LANE_DISABLE      BIT(0)
 
 
 static const imx219_reginfo_t imx219_mipi_reset_regs[] = {
@@ -88,7 +80,8 @@ static const imx219_reginfo_t imx219_input_24M_MIPI_2lane_raw10_1920x1080_30fps[
 	{0x4797, 0x0e},
 	{0x479b, 0x0e},
 	{0x0162, 0x0d},
-	{0x0163, 0x78}
+	{0x0163, 0x78},
+	{IMX219_REG_END, 0x00},
 };
 
 
