@@ -9,6 +9,7 @@
 #include <freertos/task.h>
 #include "driver/gpio.h"
 #include "esp_err.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 
 #include "esp_cam_sensor.h"
@@ -20,8 +21,15 @@ typedef struct {
     uint32_t exposure_val;
     uint32_t exposure_max;
     uint32_t gain_index;
-    uint32_t vflip_en : 1;
-    uint32_t hmirror_en : 1;
+    uint8_t  hmirror;   /*!< cached 0x0172 bit 0 */
+    uint8_t  vflip;     /*!< cached 0x0172 bit 1 */
+    /*
+     * Per-device shadow of the selected format. The static format table is
+     * const and shared between devices; the shadow exists so bayer_type can
+     * follow the flip state at runtime.
+     */
+    esp_cam_sensor_format_t   format;
+    esp_cam_sensor_isp_info_t isp_info;
 } imx219_para_t;
 
 struct imx219_cam {
@@ -54,7 +62,7 @@ static const esp_cam_sensor_isp_info_t imx219_isp_info[] = {
             .pclk = 182400000,
             .vts = 0x06e3,
             .hts = 0x0d78,
-            .tline_ns = 18904,
+            .tline_ns = IMX219_TLINE_NS,
             .exp_def = 0x0400,
             .gain_def = 0,
             .bayer_type = ESP_CAM_SENSOR_BAYER_RGGB,
@@ -75,12 +83,26 @@ static const esp_cam_sensor_format_t imx219_format_info[] = {
         .fps = 30,
         .isp_info = &imx219_isp_info[0],
         .mipi_info = {
-            .mipi_clk = IMX219_MIPI_CSI_LINE_RATE_1920x1080_30FPS,
+            .mipi_clk = IMX219_MIPI_CSI_LINE_RATE_2LANE,
             .lane_num = 2,
             .line_sync_en = false,
         },
         .reserved = NULL,
     }
+};
+
+/*
+ * Bayer phase by flip state, indexed (vflip << 1) | hmirror. A flip does not
+ * mirror the picture behind a fixed colour mosaic - it reverses the order
+ * pixels leave the array, so the 2x2 tile the ISP has to demosaic rotates
+ * with it. The unflipped phase is RGGB because the 1920x1080 readout window
+ * starts on an even row and column.
+ */
+static const esp_cam_sensor_bayer_pattern_t imx219_bayer_by_flip[4] = {
+    [0] = ESP_CAM_SENSOR_BAYER_RGGB,    /* no flip  */
+    [1] = ESP_CAM_SENSOR_BAYER_GRBG,    /* h mirror */
+    [2] = ESP_CAM_SENSOR_BAYER_GBRG,    /* v flip   */
+    [3] = ESP_CAM_SENSOR_BAYER_BGGR,    /* both     */
 };
 
 static esp_err_t imx219_read(esp_sccb_io_handle_t sccb_handle, uint16_t reg, uint8_t *read_buf)
@@ -126,7 +148,13 @@ static esp_err_t imx219_set_reg_bits(esp_sccb_io_handle_t sccb_handle, uint16_t 
 
 static esp_err_t imx219_set_test_pattern(esp_cam_sensor_device_t *dev, int enable)
 {
-    return imx219_set_reg_bits(dev->sccb_handle, IMX219_REG_TEST_PATTERN, 0, 1, enable ? 0x01 : 0x00);
+    /* 16-bit register pair: select a pattern code, not a toggle bit */
+    uint16_t pattern = enable ? IMX219_TEST_PATTERN_COLORBARS : IMX219_TEST_PATTERN_DISABLE;
+    esp_err_t ret = imx219_write(dev->sccb_handle, IMX219_REG_TEST_PATTERN_H, (pattern >> 8) & 0xFF);
+    if (ret == ESP_OK) {
+        ret = imx219_write(dev->sccb_handle, IMX219_REG_TEST_PATTERN_L, pattern & 0xFF);
+    }
+    return ret;
 }
 
 static esp_err_t imx219_hw_reset(esp_cam_sensor_device_t *dev)
@@ -175,14 +203,47 @@ static esp_err_t imx219_set_stream(esp_cam_sensor_device_t *dev, int enable)
     return ret;
 }
 
-static esp_err_t imx219_set_mirror(esp_cam_sensor_device_t *dev, int enable)
+/* Push the cached flip state to the sensor and update the shadowed Bayer
+ * phase so the ISP demosaics on the tile the flipped sensor really emits. */
+static esp_err_t imx219_apply_orientation(esp_cam_sensor_device_t *dev)
 {
-    return imx219_set_reg_bits(dev->sccb_handle, IMX219_REG_ORIENTATION, 0, 1, enable ? 0x01 : 0x00);
+    struct imx219_cam *cam_imx219 = (struct imx219_cam *)dev->priv;
+    uint8_t regval = 0;
+
+    if (cam_imx219 == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (cam_imx219->imx219_para.hmirror) {
+        regval |= IMX219_ORIENTATION_HMIRROR;
+    }
+    if (cam_imx219->imx219_para.vflip) {
+        regval |= IMX219_ORIENTATION_VFLIP;
+    }
+
+    esp_err_t ret = imx219_write(dev->sccb_handle, IMX219_REG_ORIENTATION, regval);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+
+    cam_imx219->imx219_para.isp_info.isp_v1_info.bayer_type =
+        imx219_bayer_by_flip[(cam_imx219->imx219_para.vflip ? 2 : 0) | (cam_imx219->imx219_para.hmirror ? 1 : 0)];
+    return ESP_OK;
 }
 
-static esp_err_t imx219_set_vflip(esp_cam_sensor_device_t *dev, int enable)
+static esp_err_t imx219_set_orientation(esp_cam_sensor_device_t *dev, int hmirror, int vflip)
 {
-    return imx219_set_reg_bits(dev->sccb_handle, IMX219_REG_ORIENTATION, 1, 1, enable ? 0x01 : 0x00);
+    struct imx219_cam *cam_imx219 = (struct imx219_cam *)dev->priv;
+
+    if (cam_imx219 == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    cam_imx219->imx219_para.hmirror = hmirror ? 1 : 0;
+    cam_imx219->imx219_para.vflip = vflip ? 1 : 0;
+
+    if (dev->stream_status) {
+        ESP_LOGW(TAG, "flip changed while streaming: the sensor obeys now, but the ISP keeps the Bayer phase it latched - re-set the sensor format to pick it up");
+    }
+    return imx219_apply_orientation(dev);
 }
 
 static esp_err_t imx219_set_exp_val(esp_cam_sensor_device_t *dev, uint32_t u32_val)
@@ -262,6 +323,14 @@ static esp_err_t imx219_get_para_value(esp_cam_sensor_device_t *dev, uint32_t id
         *(uint32_t *)arg = cam_imx219->imx219_para.gain_index;
         break;
     }
+    case ESP_CAM_SENSOR_VFLIP: {
+        *(uint32_t *)arg = cam_imx219->imx219_para.vflip;
+        break;
+    }
+    case ESP_CAM_SENSOR_HMIRROR: {
+        *(uint32_t *)arg = cam_imx219->imx219_para.hmirror;
+        break;
+    }
     default: {
         ret = ESP_ERR_NOT_SUPPORTED;
         break;
@@ -286,13 +355,37 @@ static esp_err_t imx219_set_para_value(esp_cam_sensor_device_t *dev, uint32_t id
         break;
     }
     case ESP_CAM_SENSOR_VFLIP: {
-        int *value = (int *)arg;
-        ret = imx219_set_vflip(dev, *value);
+        struct imx219_cam *cam_imx219 = (struct imx219_cam *)dev->priv;
+        ret = imx219_set_orientation(dev, cam_imx219 ? cam_imx219->imx219_para.hmirror : 0, *(int *)arg);
         break;
     }
     case ESP_CAM_SENSOR_HMIRROR: {
-        int *value = (int *)arg;
-        ret = imx219_set_mirror(dev, *value);
+        struct imx219_cam *cam_imx219 = (struct imx219_cam *)dev->priv;
+        ret = imx219_set_orientation(dev, *(int *)arg, cam_imx219 ? cam_imx219->imx219_para.vflip : 0);
+        break;
+    }
+    case ESP_CAM_SENSOR_EXPOSURE_US: {
+        uint32_t lines = (uint32_t)(((uint64_t)(*(uint32_t *)arg) * 1000) / IMX219_TLINE_NS);
+        ret = imx219_set_exp_val(dev, lines);
+        break;
+    }
+    case ESP_CAM_SENSOR_GROUP_EXP_GAIN: {
+        /* Exposure and gain applied together so a frame never lands with one
+         * updated and the other not. */
+        const esp_cam_sensor_gh_exp_gain_t *gh = (const esp_cam_sensor_gh_exp_gain_t *)arg;
+        uint32_t lines;
+        if (gh->exposure_val != 0) {
+            lines = gh->exposure_val;
+        } else if (gh->exposure_us != 0) {
+            lines = (uint32_t)(((uint64_t)gh->exposure_us * 1000) / IMX219_TLINE_NS);
+        } else {
+            ret = ESP_ERR_INVALID_ARG;
+            break;
+        }
+        ret = imx219_set_exp_val(dev, lines);
+        if (ret == ESP_OK) {
+            ret = imx219_set_total_gain_val(dev, gh->gain_index);
+        }
         break;
     }
     default: {
@@ -324,6 +417,37 @@ static esp_err_t imx219_query_support_capability(esp_cam_sensor_device_t *dev, e
     return ESP_OK;
 }
 
+/*
+ * Point dev->cur_format at a per-device shadow of `format` instead of into
+ * imx219_format_info[], so imx219_apply_orientation() has a bayer_type it is
+ * allowed to write. The static table stays the menu: entries handed out by
+ * query_support_formats() are still what callers pass back in here.
+ */
+static esp_err_t imx219_select_format(esp_cam_sensor_device_t *dev, const esp_cam_sensor_format_t *format)
+{
+    struct imx219_cam *cam_imx219 = (struct imx219_cam *)dev->priv;
+
+    if (cam_imx219 == NULL) {
+        dev->cur_format = format;
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    cam_imx219->imx219_para.format = *format;
+    if (format->isp_info) {
+        /*
+         * memcpy, not assignment: the version member of isp_v1_info is const,
+         * which makes the whole union non-assignable. Skipped when the source
+         * already is the shadow: memcpy may not overlap.
+         */
+        if (format->isp_info != &cam_imx219->imx219_para.isp_info) {
+            memcpy(&cam_imx219->imx219_para.isp_info, format->isp_info, sizeof(cam_imx219->imx219_para.isp_info));
+        }
+        cam_imx219->imx219_para.format.isp_info = &cam_imx219->imx219_para.isp_info;
+    }
+    dev->cur_format = &cam_imx219->imx219_para.format;
+    return ESP_OK;
+}
+
 static esp_err_t imx219_set_format(esp_cam_sensor_device_t *dev, const esp_cam_sensor_format_t *format)
 {
     ESP_CAM_SENSOR_NULL_POINTER_CHECK(TAG, dev);
@@ -348,22 +472,44 @@ static esp_err_t imx219_set_format(esp_cam_sensor_device_t *dev, const esp_cam_s
     ret = imx219_write_array(dev->sccb_handle, (const imx219_reginfo_t *)format->regs);
     ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write fmt regs failed");
 
+    /*
+     * CSI data format is a 16-bit big-endian register pair (0x018c/0x018d):
+     * RAW10 = 0x0a0a, RAW8 = 0x0808. The OP pixel clock divider must match
+     * the format or the MIPI transmitter timing is wrong.
+     */
     uint8_t csi_format = IMX219_CSI_DATA_FORMAT_RAW10;
+    uint8_t oppxck_div = IMX219_OPPXCK_DIV_RAW10;
     if (format->format == ESP_CAM_SENSOR_PIXFORMAT_RAW8) {
         csi_format = IMX219_CSI_DATA_FORMAT_RAW8;
+        oppxck_div = IMX219_OPPXCK_DIV_RAW8;
     }
-    ret = imx219_write(dev->sccb_handle, IMX219_REG_CSI_DATA_FORMAT, csi_format);
-    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write CSI data format failed");
-    ESP_LOGI(TAG, "CSI data format=0x%02x (RAW%d)", csi_format,
-             (csi_format == IMX219_CSI_DATA_FORMAT_RAW10) ? 10 : 8);
+    ret = imx219_write(dev->sccb_handle, IMX219_REG_CSI_DATA_FORMAT_H, csi_format);
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write CSI data format high failed");
+    ret = imx219_write(dev->sccb_handle, IMX219_REG_CSI_DATA_FORMAT_L, csi_format);
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write CSI data format low failed");
+    ret = imx219_write(dev->sccb_handle, IMX219_REG_OPPXCK_DIV, oppxck_div);
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write OPPXCK div failed");
+    ESP_LOGI(TAG, "CSI data format=0x%02x%02x (RAW%d), OPPXCK_DIV=%d",
+             csi_format, csi_format, (csi_format == IMX219_CSI_DATA_FORMAT_RAW10) ? 10 : 8, oppxck_div);
 
     uint16_t vts = format->isp_info->isp_v1_info.vts;
     ret = imx219_write(dev->sccb_handle, IMX219_REG_FRAME_LENGTH_H, (vts >> 8) & 0xFF);
-    ret |= imx219_write(dev->sccb_handle, IMX219_REG_FRAME_LENGTH_L, vts & 0xFF);
-    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write VTS failed");
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write VTS high failed");
+    ret = imx219_write(dev->sccb_handle, IMX219_REG_FRAME_LENGTH_L, vts & 0xFF);
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write VTS low failed");
     ESP_LOGI(TAG, "VTS=0x%04X (%d lines), HTS=0x%04X (%d), pclk=%d",
              vts, vts, format->isp_info->isp_v1_info.hts,
              format->isp_info->isp_v1_info.hts, format->isp_info->isp_v1_info.pclk);
+
+    /* Shadow the format before anything derives from cur_format - the
+     * exposure ceiling below comes from the shadowed VTS. */
+    ret = imx219_select_format(dev, format);
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "no device state to shadow the format into");
+
+    /* Re-apply flip state: the software reset above cleared the orientation
+     * register, and rebuilding the shadow reset the Bayer phase. */
+    ret = imx219_apply_orientation(dev);
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "apply orientation failed");
 
     uint32_t exp_def = format->isp_info->isp_v1_info.exp_def;
     ret = imx219_write(dev->sccb_handle, IMX219_REG_COARSE_INTEG_H, (exp_def >> 8) & 0xFF);
@@ -377,21 +523,9 @@ static esp_err_t imx219_set_format(esp_cam_sensor_device_t *dev, const esp_cam_s
     ESP_LOGI(TAG, "Exposure=0x%04" PRIx32 " lines, Gain=idx %" PRIu32 " (reg 0x%02x)",
              exp_def, gain_idx, imx219_gain_reg_map[gain_idx]);
 
-    /* LP-11 initialization: briefly stream to force MIPI lanes into defined
-     * LP-11 idle state, then stop. Required for CSI receiver to lock. */
-    ret = imx219_write(dev->sccb_handle, IMX219_REG_MODE_SELECT, IMX219_MODE_STREAMING);
-    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "LP-11 init: stream on failed");
-    delay_ms(1);
-    ret = imx219_write(dev->sccb_handle, IMX219_REG_MODE_SELECT, IMX219_MODE_STANDBY);
-    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "LP-11 init: stream off failed");
-    delay_ms(1);
-    ESP_LOGI(TAG, "LP-11 initialization done");
-
-    dev->cur_format = format;
-
-    cam_imx219->imx219_para.exposure_val = dev->cur_format->isp_info->isp_v1_info.exp_def;
-    cam_imx219->imx219_para.gain_index = dev->cur_format->isp_info->isp_v1_info.gain_def;
-    cam_imx219->imx219_para.exposure_max = dev->cur_format->isp_info->isp_v1_info.vts - IMX219_EXP_MAX_OFFSET;
+    cam_imx219->imx219_para.exposure_val = exp_def;
+    cam_imx219->imx219_para.gain_index = gain_idx;
+    cam_imx219->imx219_para.exposure_max = vts - IMX219_EXP_MAX_OFFSET;
 
     return ret;
 }
@@ -560,8 +694,12 @@ esp_cam_sensor_device_t *imx219_detect(esp_cam_sensor_config_t *config)
     dev->sensor_port = config->sensor_port;
     dev->ops = &imx219_ops;
 
+    dev->priv = cam_imx219;
+
     if (config->sensor_port == ESP_CAM_SENSOR_MIPI_CSI) {
-        dev->cur_format = &imx219_format_info[CONFIG_CAMERA_IMX219_MIPI_IF_FORMAT_INDEX_DEFAULT];
+        /* Shadow the default mode immediately: esp_video reads bayer_type
+         * out of cur_format at device open, before any set_format call. */
+        imx219_select_format(dev, &imx219_format_info[CONFIG_CAMERA_IMX219_MIPI_IF_FORMAT_INDEX_DEFAULT]);
     } else {
         ESP_LOGE(TAG, "Not support DVP port");
         goto err_free_handler;
@@ -570,7 +708,6 @@ esp_cam_sensor_device_t *imx219_detect(esp_cam_sensor_config_t *config)
     cam_imx219->imx219_para.exposure_val = dev->cur_format->isp_info->isp_v1_info.exp_def;
     cam_imx219->imx219_para.gain_index = dev->cur_format->isp_info->isp_v1_info.gain_def;
     cam_imx219->imx219_para.exposure_max = dev->cur_format->isp_info->isp_v1_info.vts - IMX219_EXP_MAX_OFFSET;
-    dev->priv = cam_imx219;
 
     if (imx219_power_on(dev) != ESP_OK) {
         ESP_LOGE(TAG, "Camera power on failed");
