@@ -83,4 +83,20 @@ if CAMERA_IMX219
             Ensure the file exists and contains valid JSON configuration
             parameters compatible with the IMX219 sensor.
 
+    config CAMERA_IMX219_CFA_BGGR
+        bool "Sensor module has the BGGR color filter variant"
+        default n
+        help
+            The Sony documentation puts the IMX219 color filter array at
+            RGGB, and the driver reports that phase by default. Some clone
+            modules carry the BGGR filter variant: with the default phase,
+            real light has red and blue swapped (a red object renders blue)
+            while the sensor's synthetic test pattern still looks correct,
+            because the pattern is injected after the color filters.
+
+            Enable this if a red object in front of the lens renders blue
+            with the default setting. When enabled, the test pattern's red
+            and blue bars render swapped - that is expected; judge real
+            colors, not the pattern.
+
 endif

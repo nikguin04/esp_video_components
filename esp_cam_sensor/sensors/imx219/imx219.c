@@ -107,18 +107,37 @@ static const esp_cam_sensor_format_t imx219_format_info[] = {
 };
 
 /*
- * Bayer phase by flip state, indexed (vflip << 1) | hmirror. A flip does not
- * mirror the picture behind a fixed colour mosaic - it reverses the order
- * pixels leave the array, so the 2x2 tile the ISP has to demosaic rotates
- * with it. The unflipped phase is RGGB because the 1920x1080 readout window
- * starts on an even row and column.
+ * Base CFA phase and the flip rotation table.
+ *
+ * The Sony documentation (and the Linux driver) puts the IMX219 CFA at
+ * RGGB, and the flip rotations follow from that. Measured empirically on
+ * THIS module: the sensor's synthetic test pattern - generated after the
+ * color filters, following the documented position map - demosaics
+ * correctly as RGGB, but real light does not: a red object in front of
+ * the lens renders blue with the RGGB phase and red with the BGGR phase.
+ * This module's physical color filter array is the BGGR variant (seen on
+ * clone modules), so CAMERA_IMX219_CFA_BGGR starts the table from BGGR.
+ *
+ * Note: with CAMERA_IMX219_CFA_BGGR the synthetic test pattern's red and
+ * blue bars render swapped - the pattern is injected at the documented
+ * positions and inherits the phase correction. Real colors are what
+ * count; trust the lens, not the bars, when the option is set.
  */
+#if CONFIG_CAMERA_IMX219_CFA_BGGR
+static const esp_cam_sensor_bayer_pattern_t imx219_bayer_by_flip[4] = {
+    [0] = ESP_CAM_SENSOR_BAYER_BGGR,    /* no flip  */
+    [1] = ESP_CAM_SENSOR_BAYER_GBRG,    /* h mirror */
+    [2] = ESP_CAM_SENSOR_BAYER_GRBG,    /* v flip   */
+    [3] = ESP_CAM_SENSOR_BAYER_RGGB,    /* both     */
+};
+#else
 static const esp_cam_sensor_bayer_pattern_t imx219_bayer_by_flip[4] = {
     [0] = ESP_CAM_SENSOR_BAYER_RGGB,    /* no flip  */
     [1] = ESP_CAM_SENSOR_BAYER_GRBG,    /* h mirror */
     [2] = ESP_CAM_SENSOR_BAYER_GBRG,    /* v flip   */
     [3] = ESP_CAM_SENSOR_BAYER_BGGR,    /* both     */
 };
+#endif
 
 static esp_err_t imx219_read(esp_sccb_io_handle_t sccb_handle, uint16_t reg, uint8_t *read_buf)
 {
