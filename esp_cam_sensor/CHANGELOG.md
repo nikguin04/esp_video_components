@@ -13,6 +13,7 @@
 - Added a default IPA JSON configuration for the IMX219 sensor. Without a registered configuration `esp_video` skips the ISP pipeline controller entirely, leaving the image at the driver's fixed defaults.
 - Raised the IMX219 driver's default exposure (0x0640 lines) and gain (1.68x) so frames before AE convergence are no longer dim.
 - Added `ESP_CAM_SENSOR_EXPOSURE_US` support to the IMX219 driver so `V4L2_CID_EXPOSURE_ABSOLUTE` works, converting the standard 100-us V4L2 units to sensor lines like the other sensors.
+- Aligned the IMX219 driver with the Linux kernel driver (`drivers/media/i2c/imx219.c`): exposure ceiling is now VTS - 4 (was VTS - 25, 21 lines of headroom lost), and power-up now pulses the sensor through one streaming-to-standby cycle so it enters the LP-11 idle state, as the Linux probe does. Register-level audit against the Linux driver and the reference implementation found the mode tables already bit-identical.
 
 ## 2.7.0
 
