@@ -63,8 +63,14 @@ static const esp_cam_sensor_isp_info_t imx219_isp_info[] = {
             .vts = IMX219_VTS_30FPS,
             .hts = IMX219_HTS,
             .tline_ns = IMX219_TLINE_NS,
-            .exp_def = 0x0400,
-            .gain_def = 0,
+            /*
+             * Fallback brightness for the frames before AE converges (and for
+             * builds without the ISP pipeline controller): 0x0640 lines
+             * (~30 ms at 18.904 us/line) at 1.68x analog gain - gain menu
+             * index 13, register code 0x68 = 104, i.e. 256/(256-104).
+             */
+            .exp_def = 0x0640,
+            .gain_def = 13,
             .bayer_type = ESP_CAM_SENSOR_BAYER_RGGB,
         }
     }

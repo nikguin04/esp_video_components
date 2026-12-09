@@ -10,6 +10,8 @@
 - Added color format conversion support to the ESP32-S3 DVP driver
 - Added support for MAT130A DVP YUV sensor driver.
 - Fixed the IMX219 camera sensor driver: program the CSI data format as the 16-bit 0x0a0a RAW10 pair, add the missing OPPXCK divider program, report the 912 Mbps lane rate to match the PLL configuration, track the Bayer phase through mirror/flip, and support exposure-us and group exposure/gain controls.
+- Added a default IPA JSON configuration for the IMX219 sensor. Without a registered configuration `esp_video` skips the ISP pipeline controller entirely, leaving the image at the driver's fixed defaults.
+- Raised the IMX219 driver's default exposure (0x0640 lines) and gain (1.68x) so frames before AE convergence are no longer dim.
 
 ## 2.7.0
 
