@@ -18,7 +18,7 @@ if CAMERA_IMX219
 
     choice CAMERA_IMX219_MIPI_DEFAULT_FMT
         prompt "Select default output format for MIPI CSI interface"
-        default CAMERA_IMX219_MIPI_RAW8_800X800_50FPS
+        default CAMERA_IMX219_MIPI_RAW10_1920X1080_30FPS
         help
             This option allows you to select the default video format for the IMX219 sensor
             when it is initialized on the MIPI CSI interface. The selected format will be used

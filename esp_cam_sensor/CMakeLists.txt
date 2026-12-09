@@ -45,6 +45,7 @@ if(CONFIG_CAMERA_IMX219)
     list(APPEND include_dirs "sensors/imx219/include")
     list(APPEND priv_include_dirs "sensors/imx219/private_include")
 endif()
+
 if(CONFIG_CAMERA_OV9281)
     list(APPEND srcs "sensors/ov9281/ov9281.c")
     list(APPEND include_dirs "sensors/ov9281/include")

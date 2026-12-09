@@ -16,35 +16,52 @@
 #include "imx219_settings.h"
 #include "imx219.h"
 
-#define IMX219_IO_MUX_LOCK(mux)
-#define IMX219_IO_MUX_UNLOCK(mux)
-#define IMX219_ENABLE_OUT_CLOCK(pin,clk)
-#define IMX219_DISABLE_OUT_CLOCK(pin)
+typedef struct {
+    uint32_t exposure_val;
+    uint32_t exposure_max;
+    uint32_t gain_index;
+    uint32_t vflip_en : 1;
+    uint32_t hmirror_en : 1;
+} imx219_para_t;
 
-#define IMX219_AE_TARGET_DEFAULT (0x015a)
+struct imx219_cam {
+    imx219_para_t imx219_para;
+};
 
 #ifndef portTICK_RATE_MS
 #define portTICK_RATE_MS portTICK_PERIOD_MS
 #endif
 #define delay_ms(ms)  vTaskDelay((ms > portTICK_PERIOD_MS ? ms/ portTICK_PERIOD_MS : 1))
-#define IMX219_SUPPORT_NUM CONFIG_CAMERA_IMX219_MAX_SUPPORT
 
 static const char *TAG = "imx219";
 
-// DONE
+static const uint32_t imx219_gain_val_map[] = {
+    1000, 1032, 1067, 1103, 1143, 1185, 1231, 1280, 1333, 1391,
+    1455, 1524, 1600, 1684, 1778, 1882, 2000, 2133, 2286, 2462,
+    2667, 2909, 3200, 3556, 4000, 4571, 5333, 6400, 8000, 10667,
+};
+
+static const uint8_t imx219_gain_reg_map[] = {
+    0x00, 0x08, 0x10, 0x18, 0x20, 0x28, 0x30, 0x38, 0x40, 0x48,
+    0x50, 0x58, 0x60, 0x68, 0x70, 0x78, 0x80, 0x88, 0x90, 0x98,
+    0xa0, 0xa8, 0xb0, 0xb8, 0xc0, 0xc8, 0xd0, 0xd8, 0xe0, 0xe8,
+};
+
 static const esp_cam_sensor_isp_info_t imx219_isp_info[] = {
-    { // supported_modes
+    {
         .isp_v1_info = {
             .version = SENSOR_ISP_INFO_VERSION_DEFAULT,
-            .pclk = 182400000, // Same pixel clock for all modes
-            .vts = 0x06e3, // VTS for 1080p 30fps
-            .hts = 0x0c98, // Taken from IMX219_FLL_DEFAULT
+            .pclk = 182400000,
+            .vts = 0x06e3,
+            .hts = 0x0d78,
+            .tline_ns = 18904,
+            .exp_def = 0x0400,
+            .gain_def = 0,
             .bayer_type = ESP_CAM_SENSOR_BAYER_RGGB,
         }
     }
 };
 
-// DONE
 static const esp_cam_sensor_format_t imx219_format_info[] = {
     {
         .name = "MIPI_2lane_24Minput_RAW10_1920x1080_30fps",
@@ -60,7 +77,6 @@ static const esp_cam_sensor_format_t imx219_format_info[] = {
         .mipi_info = {
             .mipi_clk = IMX219_MIPI_CSI_LINE_RATE_1920x1080_30FPS,
             .lane_num = 2,
-            //.line_sync_en = CONFIG_CAMERA_IMX219_CSI_LINESYNC_ENABLE ? true : false, Disabled
             .line_sync_en = false,
         },
         .reserved = NULL,
@@ -77,7 +93,6 @@ static esp_err_t imx219_write(esp_sccb_io_handle_t sccb_handle, uint16_t reg, ui
     return esp_sccb_transmit_reg_a16v8(sccb_handle, reg, data);
 }
 
-/* write a array of registers */
 static esp_err_t imx219_write_array(esp_sccb_io_handle_t sccb_handle, const imx219_reginfo_t *regarray)
 {
     int i = 0;
@@ -111,7 +126,7 @@ static esp_err_t imx219_set_reg_bits(esp_sccb_io_handle_t sccb_handle, uint16_t 
 
 static esp_err_t imx219_set_test_pattern(esp_cam_sensor_device_t *dev, int enable)
 {
-    return imx219_set_reg_bits(dev->sccb_handle, 0x0600, 0, 1, enable ? 0x01 : 0x00);
+    return imx219_set_reg_bits(dev->sccb_handle, IMX219_REG_TEST_PATTERN, 0, 1, enable ? 0x01 : 0x00);
 }
 
 static esp_err_t imx219_hw_reset(esp_cam_sensor_device_t *dev)
@@ -122,12 +137,12 @@ static esp_err_t imx219_hw_reset(esp_cam_sensor_device_t *dev)
         gpio_set_level(dev->reset_pin, 1);
         delay_ms(10);
     }
-    return 0;
+    return ESP_OK;
 }
 
 static esp_err_t imx219_soft_reset(esp_cam_sensor_device_t *dev)
 {
-    esp_err_t ret = imx219_set_reg_bits(dev->sccb_handle, 0x0103, 0, 1, 0x01);
+    esp_err_t ret = imx219_set_reg_bits(dev->sccb_handle, IMX219_REG_SW_RESET, 0, 1, 0x01);
     delay_ms(5);
     return ret;
 }
@@ -136,10 +151,10 @@ static esp_err_t imx219_get_sensor_id(esp_cam_sensor_device_t *dev, esp_cam_sens
 {
     uint8_t pid_h, pid_l;
     esp_err_t ret = imx219_read(dev->sccb_handle, IMX219_REG_SENSOR_ID, &pid_h);
-    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "read lower sensor id failed");
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "read sensor id high failed");
 
-    ret = imx219_read(dev->sccb_handle, IMX219_REG_SENSOR_ID+1, &pid_l);
-    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "read upper sensor id failed");
+    ret = imx219_read(dev->sccb_handle, IMX219_REG_SENSOR_ID + 1, &pid_l);
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "read sensor id low failed");
 
     uint16_t pid = (pid_h << 8) | pid_l;
     if (pid) {
@@ -148,62 +163,75 @@ static esp_err_t imx219_get_sensor_id(esp_cam_sensor_device_t *dev, esp_cam_sens
     return ret;
 }
 
-
 static esp_err_t imx219_set_stream(esp_cam_sensor_device_t *dev, int enable)
 {
-    esp_err_t ret;
-
-    // Start streaming with 0x0100 (mode_select = 1)
-    ret = imx219_write(dev->sccb_handle, 0x0100, enable ? 0x01 : 0x00);
+    esp_err_t ret = imx219_write(dev->sccb_handle, IMX219_REG_MODE_SELECT,
+                                 enable ? IMX219_MODE_STREAMING : IMX219_MODE_STANDBY);
     ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "failed to set stream");
 
     dev->stream_status = enable;
 
-    ESP_LOGD(TAG, "Stream=%d", enable);
+    ESP_LOGI(TAG, "Stream=%d (reg 0x0100=0x%02x)", enable, enable ? 0x01 : 0x00);
     return ret;
 }
 
-// TODO: Double check this
 static esp_err_t imx219_set_mirror(esp_cam_sensor_device_t *dev, int enable)
 {
-    return imx219_set_reg_bits(dev->sccb_handle, 0x0172, 0, 1, enable ? 0x01 : 0x00); 
+    return imx219_set_reg_bits(dev->sccb_handle, IMX219_REG_ORIENTATION, 0, 1, enable ? 0x01 : 0x00);
 }
 
 static esp_err_t imx219_set_vflip(esp_cam_sensor_device_t *dev, int enable)
 {
-    return imx219_set_reg_bits(dev->sccb_handle, 0x0172, 1, 1, enable ? 0x01 : 0x00);
+    return imx219_set_reg_bits(dev->sccb_handle, IMX219_REG_ORIENTATION, 1, 1, enable ? 0x01 : 0x00);
 }
 
-// static esp_err_t ov5647_set_AE_target(esp_cam_sensor_device_t *dev, int target)
-// {
-//     esp_err_t ret = ESP_OK;
-//     /* stable in high */
-//     int fast_high, fast_low;
-//     int AE_low = target * 23 / 25;  /* 0.92 */
-//     int AE_high = target * 27 / 25; /* 1.08 */
+static esp_err_t imx219_set_exp_val(esp_cam_sensor_device_t *dev, uint32_t u32_val)
+{
+    esp_err_t ret;
+    struct imx219_cam *cam_imx219 = (struct imx219_cam *)dev->priv;
+    uint32_t value_buf = MAX(u32_val, IMX219_EXPOSURE_MIN);
+    value_buf = MIN(value_buf, cam_imx219->imx219_para.exposure_max);
 
-//     fast_high = AE_high << 1;
-//     if (fast_high > 255) {
-//         fast_high = 255;
-//     }
+    ESP_LOGD(TAG, "set exposure 0x%" PRIx32, value_buf);
+    ret = imx219_write(dev->sccb_handle, IMX219_REG_COARSE_INTEG_H, (value_buf >> 8) & 0xFF);
+    ret |= imx219_write(dev->sccb_handle, IMX219_REG_COARSE_INTEG_L, value_buf & 0xFF);
+    if (ret == ESP_OK) {
+        cam_imx219->imx219_para.exposure_val = value_buf;
+    }
+    return ret;
+}
 
-//     fast_low = AE_low >> 1;
+static esp_err_t imx219_set_total_gain_val(esp_cam_sensor_device_t *dev, uint32_t u32_val)
+{
+    esp_err_t ret;
+    struct imx219_cam *cam_imx219 = (struct imx219_cam *)dev->priv;
+    u32_val = MIN(u32_val, (uint32_t)(ARRAY_SIZE(imx219_gain_reg_map) - 1));
 
-//     ret |= ov5647_write(dev->sccb_handle, 0x3a0f, AE_high);
-//     ret |= ov5647_write(dev->sccb_handle, 0x3a10, AE_low);
-//     ret |= ov5647_write(dev->sccb_handle, 0x3a1b, AE_high);
-//     ret |= ov5647_write(dev->sccb_handle, 0x3a1e, AE_low);
-//     ret |= ov5647_write(dev->sccb_handle, 0x3a11, fast_high);
-//     ret |= ov5647_write(dev->sccb_handle, 0x3a1f, fast_low);
-
-//     return ret;
-// }
-
+    ESP_LOGD(TAG, "gain idx %" PRIu32 " reg 0x%02" PRIx8, u32_val, imx219_gain_reg_map[u32_val]);
+    ret = imx219_write(dev->sccb_handle, IMX219_REG_GAIN, imx219_gain_reg_map[u32_val]);
+    if (ret == ESP_OK) {
+        cam_imx219->imx219_para.gain_index = u32_val;
+    }
+    return ret;
+}
 
 static esp_err_t imx219_query_para_desc(esp_cam_sensor_device_t *dev, esp_cam_sensor_param_desc_t *qdesc)
 {
     esp_err_t ret = ESP_OK;
     switch (qdesc->id) {
+    case ESP_CAM_SENSOR_EXPOSURE_VAL:
+        qdesc->type = ESP_CAM_SENSOR_PARAM_TYPE_NUMBER;
+        qdesc->number.minimum = IMX219_EXPOSURE_MIN;
+        qdesc->number.maximum = dev->cur_format->isp_info->isp_v1_info.vts - IMX219_EXP_MAX_OFFSET;
+        qdesc->number.step = IMX219_EXPOSURE_STEP;
+        qdesc->default_value = dev->cur_format->isp_info->isp_v1_info.exp_def;
+        break;
+    case ESP_CAM_SENSOR_GAIN:
+        qdesc->type = ESP_CAM_SENSOR_PARAM_TYPE_ENUMERATION;
+        qdesc->enumeration.count = ARRAY_SIZE(imx219_gain_val_map);
+        qdesc->enumeration.elements = imx219_gain_val_map;
+        qdesc->default_value = dev->cur_format->isp_info->isp_v1_info.gain_def;
+        break;
     case ESP_CAM_SENSOR_VFLIP:
     case ESP_CAM_SENSOR_HMIRROR:
         qdesc->type = ESP_CAM_SENSOR_PARAM_TYPE_NUMBER;
@@ -211,13 +239,6 @@ static esp_err_t imx219_query_para_desc(esp_cam_sensor_device_t *dev, esp_cam_se
         qdesc->number.maximum = 1;
         qdesc->number.step = 1;
         qdesc->default_value = 0;
-        break;
-    case ESP_CAM_SENSOR_EXPOSURE_VAL:
-        qdesc->type = ESP_CAM_SENSOR_PARAM_TYPE_NUMBER;
-        qdesc->number.minimum = 4;
-        qdesc->number.maximum = 65535;
-        qdesc->number.step = 1;
-        qdesc->default_value = IMX219_AE_TARGET_DEFAULT;
         break;
     default: {
         ESP_LOGD(TAG, "id=%"PRIx32" is not supported", qdesc->id);
@@ -230,7 +251,23 @@ static esp_err_t imx219_query_para_desc(esp_cam_sensor_device_t *dev, esp_cam_se
 
 static esp_err_t imx219_get_para_value(esp_cam_sensor_device_t *dev, uint32_t id, void *arg, size_t size)
 {
-    return ESP_ERR_NOT_SUPPORTED;
+    esp_err_t ret = ESP_OK;
+    struct imx219_cam *cam_imx219 = (struct imx219_cam *)dev->priv;
+    switch (id) {
+    case ESP_CAM_SENSOR_EXPOSURE_VAL: {
+        *(uint32_t *)arg = cam_imx219->imx219_para.exposure_val;
+        break;
+    }
+    case ESP_CAM_SENSOR_GAIN: {
+        *(uint32_t *)arg = cam_imx219->imx219_para.gain_index;
+        break;
+    }
+    default: {
+        ret = ESP_ERR_NOT_SUPPORTED;
+        break;
+    }
+    }
+    return ret;
 }
 
 static esp_err_t imx219_set_para_value(esp_cam_sensor_device_t *dev, uint32_t id, const void *arg, size_t size)
@@ -238,22 +275,24 @@ static esp_err_t imx219_set_para_value(esp_cam_sensor_device_t *dev, uint32_t id
     esp_err_t ret = ESP_OK;
 
     switch (id) {
+    case ESP_CAM_SENSOR_EXPOSURE_VAL: {
+        uint32_t u32_val = *(uint32_t *)arg;
+        ret = imx219_set_exp_val(dev, u32_val);
+        break;
+    }
+    case ESP_CAM_SENSOR_GAIN: {
+        uint32_t u32_val = *(uint32_t *)arg;
+        ret = imx219_set_total_gain_val(dev, u32_val);
+        break;
+    }
     case ESP_CAM_SENSOR_VFLIP: {
         int *value = (int *)arg;
-
         ret = imx219_set_vflip(dev, *value);
         break;
     }
     case ESP_CAM_SENSOR_HMIRROR: {
         int *value = (int *)arg;
-
         ret = imx219_set_mirror(dev, *value);
-        break;
-    }
-    case ESP_CAM_SENSOR_EXPOSURE_VAL: {
-        int *value = (int *)arg;
-
-        // ret = ov5647_set_AE_target(dev, *value); TODO: Temp
         break;
     }
     default: {
@@ -266,7 +305,6 @@ static esp_err_t imx219_set_para_value(esp_cam_sensor_device_t *dev, uint32_t id
     return ret;
 }
 
-// TODO: two following functions only renamed, not looked at
 static esp_err_t imx219_query_support_formats(esp_cam_sensor_device_t *dev, esp_cam_sensor_format_array_t *formats)
 {
     ESP_CAM_SENSOR_NULL_POINTER_CHECK(TAG, dev);
@@ -286,165 +324,74 @@ static esp_err_t imx219_query_support_capability(esp_cam_sensor_device_t *dev, e
     return ESP_OK;
 }
 
-// static int ov5647_get_sysclk(esp_cam_sensor_device_t *dev)
-// {
-//     /* calculate sysclk */
-//     int xvclk = dev->cur_format->xclk / 10000;
-//     int sysclk = 0;
-//     uint8_t temp1, temp2;
-//     int pre_div02x, div_cnt7b, sdiv0, pll_rdiv, bit_div2x, sclk_div, VCO;
-//     const int pre_div02x_map[] = {2, 2, 4, 6, 8, 3, 12, 5, 16, 2, 2, 2, 2, 2, 2, 2};
-//     const int sdiv0_map[] = {16, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
-//     const int pll_rdiv_map[] = {1, 2};
-//     const int bit_div2x_map[] = {2, 2, 2, 2, 2, 2, 2, 2, 4, 2, 5, 2, 2, 2, 2, 2};
-//     const int sclk_div_map[] = {1, 2, 4, 1};
-
-//     ov5647_read(dev->sccb_handle, 0x3037, &temp1);
-//     temp2 = temp1 & 0x0f;
-//     pre_div02x = pre_div02x_map[temp2];
-//     temp2 = (temp1 >> 4) & 0x01;
-//     pll_rdiv = pll_rdiv_map[temp2];
-//     ov5647_read(dev->sccb_handle, 0x3036, &temp1);
-
-//     div_cnt7b = temp1;
-
-//     VCO = xvclk * 2 / pre_div02x * div_cnt7b;
-//     ov5647_read(dev->sccb_handle, 0x3035, &temp1);
-//     temp2 = temp1 >> 4;
-//     sdiv0 = sdiv0_map[temp2];
-//     ov5647_read(dev->sccb_handle, 0x3034, &temp1);
-//     temp2 = temp1 & 0x0f;
-//     bit_div2x = bit_div2x_map[temp2];
-//     ov5647_read(dev->sccb_handle, 0x3106, &temp1);
-//     temp2 = (temp1 >> 2) & 0x03;
-//     sclk_div = sclk_div_map[temp2];
-//     sysclk = VCO * 2 / sdiv0 / pll_rdiv / bit_div2x / sclk_div;
-//     return sysclk;
-// }
-
-// static int ov5647_get_hts(esp_cam_sensor_device_t *dev)
-// {
-//     /* read HTS from register settings */
-//     int hts = 0;
-//     uint8_t temp1, temp2;
-
-//     ov5647_read(dev->sccb_handle, 0x380c, &temp1);
-//     ov5647_read(dev->sccb_handle, 0x380d, &temp2);
-//     hts = (temp1 << 8) + temp2;
-
-//     return hts;
-// }
-
-// static int ov5647_get_vts(esp_cam_sensor_device_t *dev)
-// {
-//     /* read VTS from register settings */
-//     int vts = 0;
-//     uint8_t temp1, temp2;
-
-//     /* total vertical size[15:8] high byte */
-//     ov5647_read(dev->sccb_handle, 0x380e, &temp1);
-//     ov5647_read(dev->sccb_handle, 0x380f, &temp2);
-
-//     vts = (temp1 << 8) + temp2;
-
-//     return vts;
-// }
-
-// static int ov5647_get_light_freq(esp_cam_sensor_device_t *dev)
-// {
-//     /* get banding filter value */
-//     uint8_t temp, temp1;
-//     int light_freq = 0;
-
-//     ov5647_read(dev->sccb_handle, 0x3c01, &temp);
-
-//     if (temp & 0x80) {
-//         /* manual */
-//         ov5647_read(dev->sccb_handle, 0x3c00, &temp1);
-//         if (temp1 & 0x04) {
-//             /* 50Hz */
-//             light_freq = 50;
-//         } else {
-//             /* 60Hz */
-//             light_freq = 60;
-//         }
-//     } else {
-//         /* auto */
-//         ov5647_read(dev->sccb_handle, 0x3c0c, &temp1);
-//         if (temp1 & 0x01) {
-//             /* 50Hz */
-//             light_freq = 50;
-//         } else {
-//             light_freq = 60;
-//         }
-//     }
-//     return light_freq;
-// }
-
-// static esp_err_t ov5647_set_bandingfilter(esp_cam_sensor_device_t *dev)
-// {
-//     esp_err_t ret;
-//     int prev_sysclk, prev_VTS, prev_HTS;
-//     int band_step60, max_band60, band_step50, max_band50;
-
-//     /* read preview PCLK */
-//     prev_sysclk = ov5647_get_sysclk(dev); // UNIMPLEMENTED!!
-//     /* read preview HTS */
-//     prev_HTS = ov5647_get_hts(dev);
-
-//     /* read preview VTS */
-//     prev_VTS = ov5647_get_vts(dev);
-
-//     /* calculate banding filter */
-//     /* 60Hz */
-//     band_step60 = prev_sysclk * 100 / prev_HTS * 100 / 120;
-//     ret = ov5647_write(dev->sccb_handle, 0x3a0a, (uint8_t)(band_step60 >> 8));
-//     ret |= ov5647_write(dev->sccb_handle, 0x3a0b, (uint8_t)(band_step60 & 0xff));
-
-//     max_band60 = (int)((prev_VTS - 4) / band_step60);
-//     ret |= ov5647_write(dev->sccb_handle, 0x3a0d, (uint8_t)max_band60);
-
-//     /* 50Hz */
-//     band_step50 = prev_sysclk * 100 / prev_HTS;
-//     ret |= ov5647_write(dev->sccb_handle, 0x3a08, (uint8_t)(band_step50 >> 8));
-//     ret |= ov5647_write(dev->sccb_handle, 0x3a09, (uint8_t)(band_step50 & 0xff));
-
-//     max_band50 = (int)((prev_VTS - 4) / band_step50);
-//     ret |= ov5647_write(dev->sccb_handle, 0x3a0e, (uint8_t)max_band50);
-//     return ret;
-// }
-
 static esp_err_t imx219_set_format(esp_cam_sensor_device_t *dev, const esp_cam_sensor_format_t *format)
 {
     ESP_CAM_SENSOR_NULL_POINTER_CHECK(TAG, dev);
 
+    struct imx219_cam *cam_imx219 = (struct imx219_cam *)dev->priv;
     esp_err_t ret = ESP_OK;
-    /* Depending on the interface type, an available configuration is automatically loaded.
-    You can set the output format of the sensor without using query_format().*/
-    // if (format == NULL) {
-    //     if (dev->sensor_port == ESP_CAM_SENSOR_MIPI_CSI) {
-    //         format = &ov5647_format_info[CONFIG_CAMERA_OV5647_MIPI_IF_FORMAT_INDEX_DEFAULT];
-    //     } else {
-    //         ESP_LOGE(TAG, "Not support DVP port");
-    //     }
-    // }
-    // // reset
-    // ret = ov5647_write_array(dev->sccb_handle, ov5647_mipi_reset_regs);
-    // ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write reset regs failed");
-    // // write format related regs
-    // ret = ov5647_write_array(dev->sccb_handle, (const ov5647_reginfo_t *)format->regs);
-    // ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write fmt regs failed");
 
-    // // ret = ov5647_set_AE_target(dev, OV5647_AE_TARGET_DEFAULT); TODO: Temp
-    // ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "set ae target failed");
-    // ov5647_set_bandingfilter(dev);
+    if (format == NULL) {
+        if (dev->sensor_port == ESP_CAM_SENSOR_MIPI_CSI) {
+            format = &imx219_format_info[CONFIG_CAMERA_IMX219_MIPI_IF_FORMAT_INDEX_DEFAULT];
+        } else {
+            ESP_LOGE(TAG, "Not support DVP port");
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
 
-    // // stop stream default
-    // ret = ov5647_set_stream(dev, 0);
-    // ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write stream regs failed");
-    // ESP_LOGD(TAG, "light freq=0x%x", ov5647_get_light_freq(dev));
+    ESP_LOGI(TAG, "set_format: %s (%dx%d)", format->name, format->width, format->height);
 
-    // dev->cur_format = format;
+    ret = imx219_write_array(dev->sccb_handle, imx219_mipi_reset_regs);
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write reset regs failed");
+
+    ret = imx219_write_array(dev->sccb_handle, (const imx219_reginfo_t *)format->regs);
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write fmt regs failed");
+
+    uint8_t csi_format = IMX219_CSI_DATA_FORMAT_RAW10;
+    if (format->format == ESP_CAM_SENSOR_PIXFORMAT_RAW8) {
+        csi_format = IMX219_CSI_DATA_FORMAT_RAW8;
+    }
+    ret = imx219_write(dev->sccb_handle, IMX219_REG_CSI_DATA_FORMAT, csi_format);
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write CSI data format failed");
+    ESP_LOGI(TAG, "CSI data format=0x%02x (RAW%d)", csi_format,
+             (csi_format == IMX219_CSI_DATA_FORMAT_RAW10) ? 10 : 8);
+
+    uint16_t vts = format->isp_info->isp_v1_info.vts;
+    ret = imx219_write(dev->sccb_handle, IMX219_REG_FRAME_LENGTH_H, (vts >> 8) & 0xFF);
+    ret |= imx219_write(dev->sccb_handle, IMX219_REG_FRAME_LENGTH_L, vts & 0xFF);
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write VTS failed");
+    ESP_LOGI(TAG, "VTS=0x%04X (%d lines), HTS=0x%04X (%d), pclk=%d",
+             vts, vts, format->isp_info->isp_v1_info.hts,
+             format->isp_info->isp_v1_info.hts, format->isp_info->isp_v1_info.pclk);
+
+    uint32_t exp_def = format->isp_info->isp_v1_info.exp_def;
+    ret = imx219_write(dev->sccb_handle, IMX219_REG_COARSE_INTEG_H, (exp_def >> 8) & 0xFF);
+    ret |= imx219_write(dev->sccb_handle, IMX219_REG_COARSE_INTEG_L, exp_def & 0xFF);
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write default exposure failed");
+
+    uint32_t gain_idx = format->isp_info->isp_v1_info.gain_def;
+    ret = imx219_write(dev->sccb_handle, IMX219_REG_GAIN, imx219_gain_reg_map[gain_idx]);
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "write default gain failed");
+
+    ESP_LOGI(TAG, "Exposure=0x%04" PRIx32 " lines, Gain=idx %" PRIu32 " (reg 0x%02x)",
+             exp_def, gain_idx, imx219_gain_reg_map[gain_idx]);
+
+    /* LP-11 initialization: briefly stream to force MIPI lanes into defined
+     * LP-11 idle state, then stop. Required for CSI receiver to lock. */
+    ret = imx219_write(dev->sccb_handle, IMX219_REG_MODE_SELECT, IMX219_MODE_STREAMING);
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "LP-11 init: stream on failed");
+    delay_ms(1);
+    ret = imx219_write(dev->sccb_handle, IMX219_REG_MODE_SELECT, IMX219_MODE_STANDBY);
+    ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "LP-11 init: stream off failed");
+    delay_ms(1);
+    ESP_LOGI(TAG, "LP-11 initialization done");
+
+    dev->cur_format = format;
+
+    cam_imx219->imx219_para.exposure_val = dev->cur_format->isp_info->isp_v1_info.exp_def;
+    cam_imx219->imx219_para.gain_index = dev->cur_format->isp_info->isp_v1_info.gain_def;
+    cam_imx219->imx219_para.exposure_max = dev->cur_format->isp_info->isp_v1_info.vts - IMX219_EXP_MAX_OFFSET;
 
     return ret;
 }
@@ -470,7 +417,6 @@ static esp_err_t imx219_priv_ioctl(esp_cam_sensor_device_t *dev, uint32_t cmd, v
     esp_err_t ret = ESP_FAIL;
     uint8_t regval;
     esp_cam_sensor_reg_val_t *sensor_reg;
-    IMX219_IO_MUX_LOCK(mux);
     switch (cmd) {
     case ESP_CAM_SENSOR_IOC_HW_RESET:
         ret = imx219_hw_reset(dev);
@@ -502,17 +448,12 @@ static esp_err_t imx219_priv_ioctl(esp_cam_sensor_device_t *dev, uint32_t cmd, v
         ret = ESP_ERR_INVALID_ARG;
         break;
     }
-    IMX219_IO_MUX_UNLOCK(mux);
     return ret;
 }
 
 static esp_err_t imx219_power_on(esp_cam_sensor_device_t *dev)
 {
     esp_err_t ret = ESP_OK;
-
-    if (dev->xclk_pin >= 0) {
-        IMX219_ENABLE_OUT_CLOCK(dev->xclk_pin, dev->xclk_freq_hz);
-    }
 
     if (dev->pwdn_pin >= 0) {
         gpio_config_t conf = { 0 };
@@ -521,7 +462,6 @@ static esp_err_t imx219_power_on(esp_cam_sensor_device_t *dev)
         ret = gpio_config(&conf);
         ESP_RETURN_ON_FALSE(ret == ESP_OK, ret, TAG, "pwdn pin config failed");
 
-        // carefully, logic is inverted compared to reset pin
         gpio_set_level(dev->pwdn_pin, 1);
         delay_ms(10);
         gpio_set_level(dev->pwdn_pin, 0);
@@ -546,12 +486,6 @@ static esp_err_t imx219_power_on(esp_cam_sensor_device_t *dev)
 
 static esp_err_t imx219_power_off(esp_cam_sensor_device_t *dev)
 {
-    esp_err_t ret = ESP_OK;
-
-    if (dev->xclk_pin >= 0) {
-        IMX219_DISABLE_OUT_CLOCK(dev->xclk_pin);
-    }
-
     if (dev->pwdn_pin >= 0) {
         gpio_set_level(dev->pwdn_pin, 0);
         delay_ms(10);
@@ -566,13 +500,17 @@ static esp_err_t imx219_power_off(esp_cam_sensor_device_t *dev)
         delay_ms(10);
     }
 
-    return ret;
+    return ESP_OK;
 }
 
 static esp_err_t imx219_delete(esp_cam_sensor_device_t *dev)
 {
     ESP_LOGD(TAG, "del imx219 (%p)", dev);
     if (dev) {
+        if (dev->priv) {
+            free(dev->priv);
+            dev->priv = NULL;
+        }
         free(dev);
         dev = NULL;
     }
@@ -592,10 +530,10 @@ static const esp_cam_sensor_ops_t imx219_ops = {
     .del = imx219_delete
 };
 
-// We need manage these devices, and maybe need to add it into the private member of esp_device
 esp_cam_sensor_device_t *imx219_detect(esp_cam_sensor_config_t *config)
 {
     esp_cam_sensor_device_t *dev = NULL;
+    struct imx219_cam *cam_imx219;
 
     if (config == NULL) {
         return NULL;
@@ -607,6 +545,13 @@ esp_cam_sensor_device_t *imx219_detect(esp_cam_sensor_config_t *config)
         return NULL;
     }
 
+    cam_imx219 = heap_caps_calloc(1, sizeof(struct imx219_cam), MALLOC_CAP_DEFAULT);
+    if (!cam_imx219) {
+        ESP_LOGE(TAG, "failed to calloc cam");
+        free(dev);
+        return NULL;
+    }
+
     dev->name = (char *)IMX219_SENSOR_NAME;
     dev->sccb_handle = config->sccb_handle;
     dev->xclk_pin = config->xclk_pin;
@@ -614,13 +559,19 @@ esp_cam_sensor_device_t *imx219_detect(esp_cam_sensor_config_t *config)
     dev->pwdn_pin = config->pwdn_pin;
     dev->sensor_port = config->sensor_port;
     dev->ops = &imx219_ops;
+
     if (config->sensor_port == ESP_CAM_SENSOR_MIPI_CSI) {
         dev->cur_format = &imx219_format_info[CONFIG_CAMERA_IMX219_MIPI_IF_FORMAT_INDEX_DEFAULT];
     } else {
         ESP_LOGE(TAG, "Not support DVP port");
+        goto err_free_handler;
     }
 
-    // Configure sensor power, clock, and SCCB port
+    cam_imx219->imx219_para.exposure_val = dev->cur_format->isp_info->isp_v1_info.exp_def;
+    cam_imx219->imx219_para.gain_index = dev->cur_format->isp_info->isp_v1_info.gain_def;
+    cam_imx219->imx219_para.exposure_max = dev->cur_format->isp_info->isp_v1_info.vts - IMX219_EXP_MAX_OFFSET;
+    dev->priv = cam_imx219;
+
     if (imx219_power_on(dev) != ESP_OK) {
         ESP_LOGE(TAG, "Camera power on failed");
         goto err_free_handler;
@@ -639,6 +590,9 @@ esp_cam_sensor_device_t *imx219_detect(esp_cam_sensor_config_t *config)
 
 err_free_handler:
     imx219_power_off(dev);
+    if (dev->priv) {
+        free(dev->priv);
+    }
     free(dev);
 
     return NULL;
