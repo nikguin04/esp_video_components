@@ -9,6 +9,7 @@
 - Removed the duplicate ADN module from the SC202CS default IPA JSON
 - Added color format conversion support to the ESP32-S3 DVP driver
 - Added support for MAT130A DVP YUV sensor driver.
+- Fixed the IMX219 camera sensor driver: program the CSI data format as the 16-bit 0x0a0a RAW10 pair, add the missing OPPXCK divider program, report the 912 Mbps lane rate to match the PLL configuration, track the Bayer phase through mirror/flip, and support exposure-us and group exposure/gain controls.
 
 ## 2.7.0
 

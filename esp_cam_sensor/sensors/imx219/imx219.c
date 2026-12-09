@@ -59,9 +59,9 @@ static const esp_cam_sensor_isp_info_t imx219_isp_info[] = {
     {
         .isp_v1_info = {
             .version = SENSOR_ISP_INFO_VERSION_DEFAULT,
-            .pclk = 182400000,
-            .vts = 0x06e3,
-            .hts = 0x0d78,
+            .pclk = IMX219_PIXEL_RATE,
+            .vts = IMX219_VTS_30FPS,
+            .hts = IMX219_HTS,
             .tline_ns = IMX219_TLINE_NS,
             .exp_def = 0x0400,
             .gain_def = 0,
@@ -83,7 +83,7 @@ static const esp_cam_sensor_format_t imx219_format_info[] = {
         .fps = 30,
         .isp_info = &imx219_isp_info[0],
         .mipi_info = {
-            .mipi_clk = IMX219_MIPI_CSI_LINE_RATE_2LANE,
+            .mipi_clk = IMX219_MIPI_BIT_RATE_HZ,
             .lane_num = 2,
             .line_sync_en = false,
         },

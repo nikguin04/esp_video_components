@@ -58,9 +58,6 @@ extern "C" {
 #define IMX219_EXPOSURE_STEP        1
 #define IMX219_EXP_MAX_OFFSET       25
 
-/* One line time: HTS 3448 pixels at the 182.4 MHz pixel rate = 18904 ns */
-#define IMX219_TLINE_NS             18904
-
 #ifdef __cplusplus
 }
 #endif
