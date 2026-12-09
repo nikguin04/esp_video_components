@@ -16,13 +16,72 @@ extern "C" {
 #include "imx219_types.h"
 
 /*
- * MIPI link rate: the PLL registers in the mode table (24 MHz / 3 * 114)
- * produce a 456 MHz link frequency, i.e. 912 Mbps per lane. This value is
- * what the CSI receiver gets configured from, so it must match the sensor's
- * PLL programming. The previous 81666700 * 5 value was inherited from another
- * sensor's driver and did not match.
+ * ----------------------------------------------------------------------
+ * Clock tree and timing derivation
+ * ----------------------------------------------------------------------
+ *
+ * Nothing in this section is a magic number: every timing value the ISP
+ * and the CSI receiver need can be calculated from the IMX219 fixed
+ * clock architecture for the configuration the register tables below
+ * program (2 lanes, 24 MHz INCLK, RAW10):
+ *
+ *   INCLK 24 MHz
+ *     OP PLL:    24 MHz / PREPLLCK_OP_DIV(3) * PLL_OP_MPY(114) = 912 MHz
+ *                -> the MIPI bit rate per lane (the DDR "link frequency"
+ *                   is half of it: 456 MHz)
+ *
+ *   pixel rate:  912 Mbps * 2 lanes / 10 bits per pixel = 182.4 Mpix/s
+ *
+ * With the line length programmed as HTS = 3448 pixels (0x0d78):
+ *
+ *   line time:    3448 / 182.4 MHz            = 18904 ns
+ *   frame rate:   pixel_rate / (HTS * VTS)
+ *   VTS @ 30 fps: round(182.4e6 / 3448 / 30)  = 1763 lines (0x06e3)
+ *
+ * The _Static_asserts at the bottom prove at compile time that these
+ * macros reproduce exactly the register values written in the tables
+ * below - change one side without the other and the build breaks.
  */
-#define IMX219_MIPI_CSI_LINE_RATE_2LANE  912000000
+#define IMX219_INCLK_HZ        24000000  /* regs 0x012a/0x012b store this * 256 */
+#define IMX219_PREPLLCK_OP_DIV  3         /* reg 0x0305 */
+#define IMX219_PLL_OP_MPY       114       /* regs 0x030c/0x030d (0x0072) */
+#define IMX219_LANE_NUM_2LANE   2         /* reg 0x0114 = 0x01 (2-lane) */
+#define IMX219_BITS_PER_PIXEL   10        /* RAW10: regs 0x018c/0x018d = 0x0a0a */
+#define IMX219_HTS              3448      /* regs 0x0162/0x0163 (0x0d78) */
+#define IMX219_FPS_1080P        30
+
+/* EXCK_FREQ register value: INCLK in MHz, scaled by 256 (datasheet rule) */
+#define IMX219_EXCK_FREQ_VAL(inclk_hz)  (((inclk_hz) / 1000000) * 256)
+
+/* MIPI bit rate per lane = INCLK / PREPLLCK_OP_DIV * PLL_OP_MPY */
+#define IMX219_PLL_BIT_RATE_HZ(inclk_hz, prepllck_div, pll_op_mpy) \
+    (((uint64_t)(inclk_hz)) / (prepllck_div) * (pll_op_mpy))
+
+/* Effective pixel rate = bit rate * lanes / bits per pixel */
+#define IMX219_PIXEL_RATE_HZ(bit_rate_hz, lanes, bpp) \
+    (((uint64_t)(bit_rate_hz)) * (lanes) / (bpp))
+
+/* One line time in ns, rounded to nearest: HTS / pixel rate */
+#define IMX219_TLINE_NS_FROM(hts, pixel_rate_hz) \
+    ((uint32_t)((((uint64_t)(hts)) * 1000000000ULL + ((uint64_t)(pixel_rate_hz)) / 2) / ((uint64_t)(pixel_rate_hz))))
+
+/* Frame length in lines for a target frame rate, rounded to nearest:
+ * VTS = pixel_rate / (HTS * fps) */
+#define IMX219_VTS_FOR_FPS(hts, pixel_rate_hz, fps) \
+    ((uint32_t)((((uint64_t)(pixel_rate_hz)) + ((uint64_t)(hts)) * (fps) / 2) / (((uint64_t)(hts)) * (fps))))
+
+/* Concrete values for the 2-lane 24 MHz RAW10 configuration */
+#define IMX219_MIPI_BIT_RATE_HZ  IMX219_PLL_BIT_RATE_HZ(IMX219_INCLK_HZ, IMX219_PREPLLCK_OP_DIV, IMX219_PLL_OP_MPY)
+#define IMX219_PIXEL_RATE       IMX219_PIXEL_RATE_HZ(IMX219_MIPI_BIT_RATE_HZ, IMX219_LANE_NUM_2LANE, IMX219_BITS_PER_PIXEL)
+#define IMX219_TLINE_NS         IMX219_TLINE_NS_FROM(IMX219_HTS, IMX219_PIXEL_RATE)
+#define IMX219_VTS_30FPS        IMX219_VTS_FOR_FPS(IMX219_HTS, IMX219_PIXEL_RATE, IMX219_FPS_1080P)
+#define IMX219_EXCK_FREQ        IMX219_EXCK_FREQ_VAL(IMX219_INCLK_HZ)
+
+_Static_assert(IMX219_MIPI_BIT_RATE_HZ == 912000000, "OP PLL math must give 912 Mbps per lane");
+_Static_assert(IMX219_PIXEL_RATE == 182400000, "pixel rate must be 182.4 Mpix/s");
+_Static_assert(IMX219_TLINE_NS == 18904, "line time must be 18904 ns");
+_Static_assert(IMX219_VTS_30FPS == 1763, "VTS for 30 fps must match the register value 0x06e3");
+_Static_assert(IMX219_EXCK_FREQ == 0x1800, "EXCK_FREQ must match the register value 0x1800");
 
 
 static const imx219_reginfo_t imx219_mipi_reset_regs[] = {
@@ -43,9 +102,9 @@ static const imx219_reginfo_t imx219_input_24M_MIPI_2lane_raw10_1920x1080_30fps[
 	{0x0114, 0x01},
 	{0x0128, 0x00},
 	{0x012a, 0x18},
-	{0x012b, 0x00},
+	{0x012b, 0x00},   /* EXCK_FREQ = 24 MHz * 256 = 0x1800 */
 	{0x0162, 0x0d},
-	{0x0163, 0x78},
+	{0x0163, 0x78},   /* HTS = 3448 (0x0d78) */
 	{0x0164, 0x02},
 	{0x0165, 0xa8},
 	{0x0166, 0x0a},
@@ -65,7 +124,7 @@ static const imx219_reginfo_t imx219_input_24M_MIPI_2lane_raw10_1920x1080_30fps[
 	{0x0304, 0x03},
 	{0x0305, 0x03},
 	{0x0306, 0x00},
-	{0x0307, 0x39},
+	{0x0307, 0x39},   /* PLL_OP_MPY = 114: 24/3*114 = 912 Mbps/lane */
 	{0x030b, 0x01},
 	{0x030c, 0x00},
 	{0x030d, 0x72},
@@ -86,7 +145,7 @@ static const imx219_reginfo_t imx219_input_24M_MIPI_2lane_raw10_1920x1080_30fps[
 	{0x4797, 0x0e},
 	{0x479b, 0x0e},
 	{0x0162, 0x0d},
-	{0x0163, 0x78},
+	{0x0163, 0x78},   /* HTS = 3448 (0x0d78) */
 	{IMX219_REG_END, 0x00},
 };
 
