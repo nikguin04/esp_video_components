@@ -58,6 +58,10 @@ def awb_init_default(name, obj):
         obj.zone_hysteresis_ratio = 0.0
     if not hasattr(obj, 'zone_switch_count'):
         obj.zone_switch_count = 0
+    if not hasattr(obj, 'zone_switch_count_ratio'):
+        obj.zone_switch_count_ratio = 1.5
+    elif float(obj.zone_switch_count_ratio) <= 0:
+        raise fatal_error('AWB zone_switch_count_ratio must be > 0')
     if not hasattr(obj, 'type_counter_max'):
         obj.type_counter_max = 20000
 
@@ -102,6 +106,40 @@ def _awb_collect_ref_points(obj):
             return list(h.ref_points)
     return []
 
+def _awb_resolve_startup_zone(name, obj, model_val, zones, refs):
+    """Validate optional model-2 startup selection against the rendered zone/ref tables."""
+    if not hasattr(obj, 'startup_zone'):
+        return False, _ZONE_TYPE_C['mct']
+    zone = obj.startup_zone
+    neutral = ('uhct', 'hct', 'mct', 'lct', 'ulct')
+    if model_val != 2:
+        raise fatal_error(f'AWB config {name}: startup_zone requires model 2')
+    if not isinstance(zone, str) or zone.strip().lower() not in neutral:
+        raise fatal_error(f'AWB config {name}: startup_zone must be one of {neutral}')
+    zone_c = _ZONE_TYPE_C[zone.strip().lower()]
+    # Runtime uses array order / first neutral match and scans at most 64 refs.
+    # Match the six-decimal values emitted by the C renderer at zone boundaries.
+    rounded = lambda value: float(f'{float(value):.6f}')
+    for ref in refs[:64]:
+        rg, bg = rounded(ref.rg), rounded(ref.bg)
+        if rg <= 0 or bg <= 0:
+            continue
+        for z in zones:
+            if not getattr(z, 'enabled', True):
+                continue
+            ztype = _awb_zone_type_to_c(z.type)
+            if isinstance(z.type, int) and 0 <= z.type < len(neutral):
+                ztype = _ZONE_TYPE_C[neutral[z.type]]
+            if ztype not in [_ZONE_TYPE_C[t] for t in neutral]:
+                continue
+            if (rounded(z.rg.min) <= rg <= rounded(z.rg.max) and
+                    rounded(z.bg.min) <= bg <= rounded(z.bg.max)):
+                if ztype == zone_c:
+                    return True, zone_c
+                break
+    raise fatal_error(f'AWB config {name}: startup_zone "{zone}" has no matching enabled ref_point')
+
+
 def _awb_collect_smooth_weights(obj):
     """Return (new_w, prev_w). Prefer awb.new_w/prev_w; fall back to awb.hybrid.ct2.new_w/prev_w."""
     new_w, prev_w = obj.new_w, obj.prev_w
@@ -115,10 +153,53 @@ def _awb_collect_smooth_weights(obj):
                 prev_w = c.prev_w
     return float(new_w), float(prev_w)
 
+def _awb_zone_count(zone, key):
+    """Zone leave/enter count. Missing or <=0 stays 0 so both 0 keep the previous relative switch."""
+    if not hasattr(zone, key):
+        return 0
+    val = int(getattr(zone, key))
+    return val if val > 0 else 0
+
+def _awb_zone_type_key(val):
+    """Identity used to compare repeated zone entries, including string and enum index."""
+    if isinstance(val, str):
+        key = val.strip().lower()
+        if key not in _ZONE_TYPE_C:
+            raise fatal_error(
+                f'AWB zone type "{val}" is not recognised; expected one of {list(_ZONE_TYPE_C.keys())}')
+        return key
+    if isinstance(val, int) and not isinstance(val, bool):
+        names = list(_ZONE_TYPE_C)
+        if 0 <= val < len(names):
+            return names[val]
+    return _awb_zone_type_to_c(val)
+
+def _awb_reject_conflicting_zone_counts(name, zones):
+    """Each zone type has one leave/enter pair. Runtime reads the first enabled entry."""
+    seen = {}
+    for idx, z in enumerate(zones):
+        if not hasattr(z, 'type') or not getattr(z, 'enabled', True):
+            continue
+        ztype = _awb_zone_type_key(z.type)
+        leave_count = _awb_zone_count(z, 'leave_count')
+        enter_count = _awb_zone_count(z, 'enter_count')
+        prev = seen.get(ztype)
+        if prev is None:
+            seen[ztype] = (idx, leave_count, enter_count)
+            continue
+        prev_idx, prev_leave, prev_enter = prev
+        if leave_count != prev_leave or enter_count != prev_enter:
+            raise fatal_error(
+                f'AWB zone #{idx} in {name} repeats type "{z.type}" with '
+                f'leave_count {leave_count} and enter_count {enter_count}; '
+                f'zone #{prev_idx} already set leave_count {prev_leave} and '
+                f'enter_count {prev_enter}. Each zone type has one pair of counts')
+
 def _awb_render_zones(name, zones):
     """Render the zones C array literal + table variable. Returns (decl_text, ptr_expr, count)."""
     if not zones:
         return '', 'NULL', 0
+    _awb_reject_conflicting_zone_counts(name, zones)
     items = []
     for idx, z in enumerate(zones):
         if not hasattr(z, 'type'):
@@ -129,10 +210,13 @@ def _awb_render_zones(name, zones):
         if not (hasattr(z, 'bg') and hasattr(z.bg, 'min') and hasattr(z.bg, 'max')):
             raise fatal_error(f'AWB zone #{idx} in {name} missing bg.min/max')
         enabled = getattr(z, 'enabled', True)
+        leave_count = _awb_zone_count(z, 'leave_count')
+        enter_count = _awb_zone_count(z, 'enter_count')
         items.append(
             f'    {{ .type = {ztype}, '
             f'.rg_min = {float(z.rg.min):.6f}f, .rg_max = {float(z.rg.max):.6f}f, '
             f'.bg_min = {float(z.bg.min):.6f}f, .bg_max = {float(z.bg.max):.6f}f, '
+            f'.leave_count = {leave_count}, .enter_count = {enter_count}, '
             f'.enabled = {str(bool(enabled)).lower()} }},'
         )
     decl = (
@@ -161,6 +245,73 @@ def _awb_render_ref_points(name, pts):
         + '\n};\n'
     )
     return decl, f's_ipa_awb_{name}_ref_points', len(pts)
+
+def _awb_render_fixed_presets(name, presets):
+    if not presets:
+        return '', 'NULL', 0
+    items = []
+    for idx, p in enumerate(presets):
+        if not hasattr(p, 'ct') or not hasattr(p, 'rg') or not hasattr(p, 'bg'):
+            raise fatal_error(f'AWB fixed preset #{idx} in {name} missing ct/rg/bg')
+        items.append(
+            f'    {{ .ct = {int(p.ct)}, '
+            f'.rg = {float(p.rg):.6f}f, .bg = {float(p.bg):.6f}f }},'
+        )
+    decl = (
+        f'static const esp_ipa_awb_fixed_t s_ipa_awb_{name}_fixed_presets[] = {{\n'
+        + '\n'.join(items)
+        + '\n};\n'
+    )
+    return decl, f's_ipa_awb_{name}_fixed_presets', len(presets)
+
+def _awb_collect_fixed_cfg(name, obj, model_val, refs):
+    """
+    Return (presets_list, default_ct).
+    Supports:
+      fixed_ct { default_ct, presets: [ {ct,rg,bg}, ... ] }
+      fixed_ct { ct, rg, bg }  (legacy single preset)
+      fixed { ... }  (deprecated alias of fixed_ct)
+      ref_points[0] fallback for model 3 when fixed is absent
+    """
+    fixed_obj = getattr(obj, 'fixed_ct', None)
+    if fixed_obj is None:
+        # Deprecated JSON key "fixed" is still accepted as an alias of "fixed_ct".
+        fixed_obj = getattr(obj, 'fixed', None)
+    presets = []
+    default_ct = 0
+
+    if fixed_obj is not None:
+        if hasattr(fixed_obj, 'presets') and fixed_obj.presets is not None:
+            presets = list(fixed_obj.presets)
+            default_ct = int(getattr(fixed_obj, 'default_ct', 0))
+            if default_ct <= 0 and presets:
+                default_ct = int(presets[0].ct)
+        elif hasattr(fixed_obj, 'ct') and hasattr(fixed_obj, 'rg') and hasattr(fixed_obj, 'bg'):
+            presets = [fixed_obj]
+            default_ct = int(getattr(fixed_obj, 'default_ct', fixed_obj.ct))
+        elif hasattr(fixed_obj, 'default_ct'):
+            default_ct = int(fixed_obj.default_ct)
+
+    if not presets and model_val == 3 and refs:
+        p0 = refs[0]
+        if hasattr(p0, 'ct') and hasattr(p0, 'rg') and hasattr(p0, 'bg'):
+            presets = [p0]
+            default_ct = int(p0.ct)
+
+    if model_val == 3:
+        if not presets:
+            raise fatal_error(
+                f'AWB config {name} uses model 3 (fixed_ct) but needs '
+                f'awb.fixed_ct{{ default_ct, presets:[{{ct,rg,bg}},...] }} '
+                f'or legacy awb.fixed_ct{{ct,rg,bg}} / awb.fixed{{...}}.')
+        for idx, p in enumerate(presets):
+            if int(p.ct) <= 0 or float(p.rg) <= 0.0 or float(p.bg) <= 0.0:
+                raise fatal_error(
+                    f'AWB config {name} fixed preset #{idx} requires ct/rg/bg all > 0')
+        if default_ct <= 0:
+            default_ct = int(presets[0].ct)
+
+    return presets, default_ct
 
 def _awb_resolve_subwin_weight(name, obj):
     """Same layout as ian.luma.ae.weight: prefer awb.sub_win.weight (25 numbers, int or float)."""
@@ -215,6 +366,7 @@ class ipa_unit_awb_c(ipa_unit_c):
             0: 'ESP_IPA_AWB_MODEL_0',
             1: 'ESP_IPA_AWB_MODEL_1',
             2: 'ESP_IPA_AWB_MODEL_2',
+            3: 'ESP_IPA_AWB_MODEL_3',
         }
 
         # Accept string aliases too; 'zone'/'hybrid' both map to the new classifier (model 2).
@@ -225,16 +377,17 @@ class ipa_unit_awb_c(ipa_unit_c):
                 'gray_world': 0, 'model_0': 0, 'gw': 0,
                 'ct_index':   1, 'model_1': 1,
                 'zone': 2, 'model_2': 2, 'hybrid': 2, 'ct2': 2,
+                'fixed_ct': 3, 'fixed': 3, 'model_3': 3,
             }
             if alias not in str_to_int:
                 raise fatal_error(
                     f'AWB config {name} has unknown model string: "{obj.model}". '
-                    f'Expected int 0/1/2 or one of {list(str_to_int.keys())}.')
+                    f'Expected int 0/1/2/3 or one of {list(str_to_int.keys())}.')
             model_val = str_to_int[alias]
 
         if model_val not in model_dict:
             raise fatal_error(
-                f'AWB config {name} has invalid model value: {obj.model}. Expected 0, 1 or 2.')
+                f'AWB config {name} has invalid model value: {obj.model}. Expected 0, 1, 2 or 3.')
 
         subwin_table = _awb_resolve_subwin_weight(name, obj)
         min_subwin = _awb_resolve_min_subwin_counted(obj)
@@ -262,7 +415,20 @@ class ipa_unit_awb_c(ipa_unit_c):
                 f'AWB config {name} uses model 2 (zone) but no zones were provided '
                 f'(expected awb.zones[] or awb.hybrid.ct2.zones[]).')
 
-        prefix = (zones_decl + ('\n' if zones_decl else '') + refs_decl + ('\n' if refs_decl else ''))
+        startup_enabled, startup_zone = _awb_resolve_startup_zone(name, obj, model_val, zones, refs)
+        startup_hold_frames = getattr(obj, 'startup_hold_frames', 0)
+        if (type(startup_hold_frames) is not int or not 0 <= startup_hold_frames <= 0xFFFFFFFF):
+            raise fatal_error(f'AWB config {name}: startup_hold_frames must be a uint32 integer')
+        if startup_hold_frames and not startup_enabled:
+            raise fatal_error(f'AWB config {name}: startup_hold_frames requires startup_zone')
+
+
+        fixed_presets, fixed_default_ct = _awb_collect_fixed_cfg(name, obj, model_val, refs)
+        fixed_decl, fixed_ptr, fixed_cnt = _awb_render_fixed_presets(name, fixed_presets)
+
+        prefix = (zones_decl + ('\n' if zones_decl else '')
+                  + refs_decl + ('\n' if refs_decl else '')
+                  + fixed_decl + ('\n' if fixed_decl else ''))
 
         config_text = cfmt_string(f'''
             {prefix}static const esp_ipa_awb_config_t s_ipa_awb_{name}_config = {{
@@ -303,7 +469,16 @@ class ipa_unit_awb_c(ipa_unit_c):
                 .outlier_bg = {float(obj.outlier_bg):.6f}f,
                 .zone_hysteresis_ratio = {float(obj.zone_hysteresis_ratio):.6f}f,
                 .zone_switch_count = {int(obj.zone_switch_count)},
-                .type_counter_max = {int(obj.type_counter_max)}
+                .zone_switch_count_ratio = {float(obj.zone_switch_count_ratio):.6f}f,
+                .type_counter_max = {int(obj.type_counter_max)},
+                .fixed_ct = {{
+                    .default_ct = {int(fixed_default_ct)},
+                    .presets = {fixed_ptr},
+                    .presets_count = {fixed_cnt}
+                }},
+                .startup_zone_enabled = {str(startup_enabled).lower()},
+                .startup_zone = {startup_zone},
+                .startup_hold_frames = {startup_hold_frames}
             }};
             ''')
 

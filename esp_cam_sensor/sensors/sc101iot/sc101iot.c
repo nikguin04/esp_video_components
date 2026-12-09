@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2025 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2024-2026 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -47,6 +47,12 @@ static const uint8_t sc101iot_format_index[] = {
 #endif
 #if CONFIG_CAMERA_SC101IOT_DVP_YUV422_YUYV_1280X720_25FPS
     3,
+#endif
+#if CONFIG_CAMERA_SC101IOT_DVP_YUV422_480X640_15FPS
+    4,
+#endif
+#if CONFIG_CAMERA_SC101IOT_DVP_YUV422_640X480_15FPS
+    5,
 #endif
 };
 
@@ -110,6 +116,38 @@ static const esp_cam_sensor_format_t sc101iot_format_info[] = {
         .regs = sc101iot_dvp_8bit_20Minput_1280x720_yuv422_yuyv_25fps,
         .regs_size = ARRAY_SIZE(sc101iot_dvp_8bit_20Minput_1280x720_yuv422_yuyv_25fps),
         .fps = 25,
+        .isp_info = NULL,
+        .mipi_info = {},
+        .reserved = NULL,
+    },
+#endif
+#if CONFIG_CAMERA_SC101IOT_DVP_YUV422_480X640_15FPS
+    {
+        .name = "DVP_8bit_20Minput_YUV422_UYVY_480x640_15fps",
+        .format = ESP_CAM_SENSOR_PIXFORMAT_YUV422_UYVY,
+        .port = ESP_CAM_SENSOR_DVP,
+        .xclk = 20000000,
+        .width = 480,
+        .height = 640,
+        .regs = sc101iot_dvp_8bit_20Minput_480x640_yuv422_uyvy_15fps,
+        .regs_size = ARRAY_SIZE(sc101iot_dvp_8bit_20Minput_480x640_yuv422_uyvy_15fps),
+        .fps = 15,
+        .isp_info = NULL,
+        .mipi_info = {},
+        .reserved = NULL,
+    },
+#endif
+#if CONFIG_CAMERA_SC101IOT_DVP_YUV422_640X480_15FPS
+    {
+        .name = "DVP_8bit_20Minput_YUV422_UYVY_640x480_15fps",
+        .format = ESP_CAM_SENSOR_PIXFORMAT_YUV422_UYVY,
+        .port = ESP_CAM_SENSOR_DVP,
+        .xclk = 20000000,
+        .width = 640,
+        .height = 480,
+        .regs = sc101iot_dvp_8bit_20Minput_640x480_yuv422_uyvy_15fps,
+        .regs_size = ARRAY_SIZE(sc101iot_dvp_8bit_20Minput_640x480_yuv422_uyvy_15fps),
+        .fps = 15,
         .isp_info = NULL,
         .mipi_info = {},
         .reserved = NULL,
@@ -198,17 +236,6 @@ static esp_err_t sc101iot_write_reg_bits_a16v8(esp_sccb_io_handle_t sccb_handle,
 static esp_err_t sc101iot_set_test_pattern(esp_cam_sensor_device_t *dev, int enable)
 {
     return sc101iot_write_reg_bits_a16v8(dev->sccb_handle, 0x0100, 7, 1, enable ? 0x01 : 0x00);
-}
-
-static esp_err_t sc101iot_hw_reset(esp_cam_sensor_device_t *dev)
-{
-    if (dev->reset_pin >= 0) {
-        gpio_set_level(dev->reset_pin, 0);
-        delay_ms(10);
-        gpio_set_level(dev->reset_pin, 1);
-        delay_ms(10);
-    }
-    return ESP_OK;
 }
 
 static esp_err_t sc101iot_soft_reset(esp_cam_sensor_device_t *dev)
@@ -375,9 +402,6 @@ static esp_err_t sc101iot_priv_ioctl(esp_cam_sensor_device_t *dev, uint32_t cmd,
     SC101IOT_IO_MUX_LOCK(mux);
 
     switch (cmd) {
-    case ESP_CAM_SENSOR_IOC_HW_RESET:
-        ret = sc101iot_hw_reset(dev);
-        break;
     case ESP_CAM_SENSOR_IOC_SW_RESET:
         ret = sc101iot_soft_reset(dev);
         break;
@@ -421,26 +445,15 @@ static esp_err_t sc101iot_power_on(esp_cam_sensor_device_t *dev)
         gpio_config_t conf = { 0 };
         conf.pin_bit_mask = 1LL << dev->pwdn_pin;
         conf.mode = GPIO_MODE_OUTPUT;
-        gpio_config(&conf);
-
-        // carefully, logic is inverted compared to reset pin
-        gpio_set_level(dev->pwdn_pin, 1);
-        delay_ms(10);
-        gpio_set_level(dev->pwdn_pin, 0);
-        delay_ms(10);
+        ret = gpio_config(&conf);
+        if (ret != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to configure GPIO for PWDN");
+            return ret;
+        }
+        ret = gpio_set_level(dev->pwdn_pin, 1);
     }
 
-    if (dev->reset_pin >= 0) {
-        gpio_config_t conf = { 0 };
-        conf.pin_bit_mask = 1LL << dev->reset_pin;
-        conf.mode = GPIO_MODE_OUTPUT;
-        gpio_config(&conf);
-
-        gpio_set_level(dev->reset_pin, 0);
-        delay_ms(10);
-        gpio_set_level(dev->reset_pin, 1);
-        delay_ms(10);
-    }
+    esp_rom_delay_us(CONFIG_CAMERA_SC101IOT_POWER_ON_DELAY_US);
 
     return ret;
 }
@@ -455,16 +468,6 @@ static esp_err_t sc101iot_power_off(esp_cam_sensor_device_t *dev)
 
     if (dev->pwdn_pin >= 0) {
         gpio_set_level(dev->pwdn_pin, 0);
-        delay_ms(10);
-        gpio_set_level(dev->pwdn_pin, 1);
-        delay_ms(10);
-    }
-
-    if (dev->reset_pin >= 0) {
-        gpio_set_level(dev->reset_pin, 1);
-        delay_ms(10);
-        gpio_set_level(dev->reset_pin, 0);
-        delay_ms(10);
     }
 
     return ret;
@@ -509,7 +512,7 @@ esp_cam_sensor_device_t *sc101iot_detect(esp_cam_sensor_config_t *config)
     dev->name = (char *)SC101IOT_SENSOR_NAME;
     dev->sccb_handle = config->sccb_handle;
     dev->xclk_pin = config->xclk_pin;
-    dev->reset_pin = config->reset_pin;
+    dev->reset_pin = -1; /* SC101IOT has no reset pin */
     dev->pwdn_pin = config->pwdn_pin;
     dev->sensor_port = config->sensor_port;
     dev->ops = &sc101iot_ops;

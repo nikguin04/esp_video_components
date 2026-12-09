@@ -1,4 +1,4 @@
-set(srcs "example_init_video.c" "example_storage.c")
+set(srcs "example_init_video.c" "example_storage.c" "example_video_event.c")
 set(inc_dirs "include")
 
 if(NOT CONFIG_IDF_TARGET_ESP32C61)
@@ -22,6 +22,15 @@ endif()
 idf_component_register(SRCS "${srcs}"
                        INCLUDE_DIRS "${inc_dirs}"
                        REQUIRES "esp_video" "fatfs")
+
+if(CONFIG_EXAMPLE_SCCB_USE_I3C)
+    # Same gate as esp_sccb_intf: esp_driver_i3c exists from ESP-IDF v6.1.0.
+    if(NOT "${IDF_VERSION_MAJOR}.${IDF_VERSION_MINOR}.${IDF_VERSION_PATCH}" VERSION_GREATER_EQUAL "6.1.0")
+        message(FATAL_ERROR "CONFIG_EXAMPLE_SCCB_USE_I3C requires ESP-IDF >= 6.1.0 "
+                            "(current ${IDF_VERSION_MAJOR}.${IDF_VERSION_MINOR}.${IDF_VERSION_PATCH})")
+    endif()
+    idf_component_optional_requires(PRIVATE "esp_driver_i3c")
+endif()
 
 if(CONFIG_EXAMPLE_SELECT_JPEG_HW_DRIVER)
     idf_component_optional_requires(PRIVATE "esp_driver_jpeg")

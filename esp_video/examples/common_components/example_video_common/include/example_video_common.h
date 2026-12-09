@@ -1,11 +1,12 @@
 /*
- * SPDX-FileCopyrightText: 2025 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2025-2026 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: ESPRESSIF MIT
  */
 
 #pragma once
 
+#include "sdkconfig.h"
 #include "linux/videodev2.h"
 #include "esp_video_device.h"
 #include "esp_video_init.h"
@@ -17,35 +18,52 @@ extern "C" {
 #endif
 
 /**
- * @brief SCCB(I2C) pre-initialized port configuration
+ * @brief SCCB pre-initialized port configuration
  */
-#if CONFIG_EXAMPLE_SCCB_I2C_INIT_BY_APP
-#define EXAMPLE_SCCB_I2C_PORT_INIT_BY_APP              CONFIG_EXAMPLE_SCCB_I2C_PORT_INIT_BY_APP
-#endif /* CONFIG_EXAMPLE_SCCB_I2C_INIT_BY_APP */
+#if CONFIG_EXAMPLE_SCCB_INIT_BY_APP
+#define EXAMPLE_SCCB_PORT_INIT_BY_APP              CONFIG_EXAMPLE_SCCB_PORT_INIT_BY_APP
+#endif /* CONFIG_EXAMPLE_SCCB_INIT_BY_APP */
 
 /**
  * @brief MIPI-CSI camera sensor common configuration
  */
 #if CONFIG_EXAMPLE_ENABLE_MIPI_CSI_CAM_SENSOR
 #define EXAMPLE_ENABLE_MIPI_CSI_CAM_SENSOR              1
-#if CONFIG_EXAMPLE_SCCB_I2C_INIT_BY_APP
-#define EXAMPLE_MIPI_CSI_SCCB_I2C_PORT                  EXAMPLE_SCCB_I2C_PORT_INIT_BY_APP
-#else /* CONFIG_EXAMPLE_SCCB_I2C_INIT_BY_APP */
-#define EXAMPLE_MIPI_CSI_SCCB_I2C_PORT                  CONFIG_EXAMPLE_MIPI_CSI_SCCB_I2C_PORT
-#endif /* CONFIG_EXAMPLE_SCCB_I2C_INIT_BY_APP */
+#if CONFIG_EXAMPLE_SCCB_INIT_BY_APP
+#define EXAMPLE_MIPI_CSI_SCCB_PORT                  EXAMPLE_SCCB_PORT_INIT_BY_APP
+#else /* CONFIG_EXAMPLE_SCCB_INIT_BY_APP */
+#define EXAMPLE_MIPI_CSI_SCCB_PORT                  CONFIG_EXAMPLE_MIPI_CSI_SCCB_PORT
+#endif /* CONFIG_EXAMPLE_SCCB_INIT_BY_APP */
 
-#define EXAMPLE_MIPI_CSI_SCCB_I2C_FREQ                  CONFIG_EXAMPLE_MIPI_CSI_SCCB_I2C_FREQ
+#define EXAMPLE_MIPI_CSI_SCCB_FREQ                  CONFIG_EXAMPLE_MIPI_CSI_SCCB_FREQ
 
 #if CONFIG_EXAMPLE_ENABLE_MIPI_CSI_CAM_MOTOR
 #define EXAMPLE_ENABLE_MIPI_CSI_CAM_MOTOR              1
-#if CONFIG_EXAMPLE_SCCB_I2C_INIT_BY_APP
-#define EXAMPLE_MIPI_CSI_CAM_MOTOR_SCCB_I2C_PORT       EXAMPLE_SCCB_I2C_PORT_INIT_BY_APP
-#else /* CONFIG_EXAMPLE_SCCB_I2C_INIT_BY_APP */
-#define EXAMPLE_MIPI_CSI_CAM_MOTOR_SCCB_I2C_PORT       CONFIG_EXAMPLE_MIPI_CSI_CAM_MOTOR_SCCB_I2C_PORT
-#endif /* CONFIG_EXAMPLE_SCCB_I2C_INIT_BY_APP */
+#if CONFIG_EXAMPLE_SCCB_INIT_BY_APP
+#define EXAMPLE_MIPI_CSI_CAM_MOTOR_SCCB_PORT       EXAMPLE_SCCB_PORT_INIT_BY_APP
+#else /* CONFIG_EXAMPLE_SCCB_INIT_BY_APP */
+#define EXAMPLE_MIPI_CSI_CAM_MOTOR_SCCB_PORT       CONFIG_EXAMPLE_MIPI_CSI_CAM_MOTOR_SCCB_PORT
+#endif /* CONFIG_EXAMPLE_SCCB_INIT_BY_APP */
 
-#define EXAMPLE_MIPI_CSI_CAM_MOTOR_SCCB_I2C_FREQ       CONFIG_EXAMPLE_MIPI_CSI_CAM_MOTOR_SCCB_I2C_FREQ
+#define EXAMPLE_MIPI_CSI_CAM_MOTOR_SCCB_FREQ       CONFIG_EXAMPLE_MIPI_CSI_CAM_MOTOR_SCCB_FREQ
 #endif /* CONFIG_EXAMPLE_ENABLE_MIPI_CSI_CAM_MOTOR */
+
+#if CONFIG_EXAMPLE_ENABLE_MIPI_CSI_CAM_IRCUT
+#define EXAMPLE_ENABLE_MIPI_CSI_CAM_IRCUT              1
+#define EXAMPLE_MIPI_CSI_CAM_IRCUT_FBC_PIN             CONFIG_EXAMPLE_MIPI_CSI_CAM_IRCUT_FBC_PIN
+#define EXAMPLE_MIPI_CSI_CAM_IRCUT_EN_PIN              CONFIG_EXAMPLE_MIPI_CSI_CAM_IRCUT_EN_PIN
+#endif /* CONFIG_EXAMPLE_ENABLE_MIPI_CSI_CAM_IRCUT */
+
+#if CONFIG_EXAMPLE_ENABLE_MIPI_CSI_CAM_LED
+#define EXAMPLE_ENABLE_MIPI_CSI_CAM_LED                1
+#define EXAMPLE_MIPI_CSI_CAM_LED_CTRL_PIN              CONFIG_EXAMPLE_MIPI_CSI_CAM_LED_CTRL_PIN
+#define EXAMPLE_MIPI_CSI_CAM_LED_EN_PIN                CONFIG_EXAMPLE_MIPI_CSI_CAM_LED_EN_PIN
+#if CONFIG_EXAMPLE_MIPI_CSI_CAM_LED_TYPE_LEDC
+#define EXAMPLE_MIPI_CSI_CAM_LED_TYPE                  ESP_CAM_LED_HW_TYPE_LEDC
+#else
+#define EXAMPLE_MIPI_CSI_CAM_LED_TYPE                  ESP_CAM_LED_HW_TYPE_GPIO
+#endif /* CONFIG_EXAMPLE_MIPI_CSI_CAM_LED_TYPE_LEDC */
+#endif /* CONFIG_EXAMPLE_ENABLE_MIPI_CSI_CAM_LED */
 #endif /* CONFIG_EXAMPLE_ENABLE_MIPI_CSI_CAM_SENSOR */
 
 /**
@@ -53,14 +71,13 @@ extern "C" {
  */
 #if CONFIG_EXAMPLE_ENABLE_DVP_CAM_SENSOR
 #define EXAMPLE_ENABLE_DVP_CAM_SENSOR                   1
-#if CONFIG_EXAMPLE_SCCB_I2C_INIT_BY_APP
-#define EXAMPLE_DVP_SCCB_I2C_PORT                       EXAMPLE_SCCB_I2C_PORT_INIT_BY_APP
-#else /* CONFIG_EXAMPLE_SCCB_I2C_INIT_BY_APP */
-#define EXAMPLE_DVP_SCCB_I2C_PORT                       CONFIG_EXAMPLE_DVP_SCCB_I2C_PORT
-#endif /* CONFIG_EXAMPLE_SCCB_I2C_INIT_BY_APP */
+#if CONFIG_EXAMPLE_SCCB_INIT_BY_APP
+#define EXAMPLE_DVP_SCCB_PORT                       EXAMPLE_SCCB_PORT_INIT_BY_APP
+#else /* CONFIG_EXAMPLE_SCCB_INIT_BY_APP */
+#define EXAMPLE_DVP_SCCB_PORT                       CONFIG_EXAMPLE_DVP_SCCB_PORT
+#endif /* CONFIG_EXAMPLE_SCCB_INIT_BY_APP */
 
-#define EXAMPLE_DVP_SCCB_I2C_FREQ                       CONFIG_EXAMPLE_DVP_SCCB_I2C_FREQ
-
+#define EXAMPLE_DVP_SCCB_FREQ                       CONFIG_EXAMPLE_DVP_SCCB_FREQ
 
 /**
  * @brief DVP clock frequency configuration
@@ -92,12 +109,12 @@ extern "C" {
 
 #define EXAMPLE_ENABLE_SPI_CAM_SENSOR                   1
 #define EXAMPLE_ENABLE_SPI_CAM_0_SENSOR                 1
-#if CONFIG_EXAMPLE_SCCB_I2C_INIT_BY_APP
-#define EXAMPLE_SPI_CAM_0_SCCB_I2C_PORT                 EXAMPLE_SCCB_I2C_PORT_INIT_BY_APP
-#else /* CONFIG_EXAMPLE_SCCB_I2C_INIT_BY_APP */
-#define EXAMPLE_SPI_CAM_0_SCCB_I2C_PORT                 CONFIG_EXAMPLE_SPI_CAM_0_SCCB_I2C_PORT
-#endif /* CONFIG_EXAMPLE_SCCB_I2C_INIT_BY_APP */
-#define EXAMPLE_SPI_CAM_0_SCCB_I2C_FREQ                 CONFIG_EXAMPLE_SPI_CAM_0_SCCB_I2C_FREQ
+#if CONFIG_EXAMPLE_SCCB_INIT_BY_APP
+#define EXAMPLE_SPI_CAM_0_SCCB_PORT                 EXAMPLE_SCCB_PORT_INIT_BY_APP
+#else /* CONFIG_EXAMPLE_SCCB_INIT_BY_APP */
+#define EXAMPLE_SPI_CAM_0_SCCB_PORT                 CONFIG_EXAMPLE_SPI_CAM_0_SCCB_PORT
+#endif /* CONFIG_EXAMPLE_SCCB_INIT_BY_APP */
+#define EXAMPLE_SPI_CAM_0_SCCB_FREQ                 CONFIG_EXAMPLE_SPI_CAM_0_SCCB_FREQ
 
 /**
  * @brief SPI camera sensor SPI port configuration
@@ -122,16 +139,16 @@ extern "C" {
 #if CONFIG_EXAMPLE_SPI_CAM_0_XCLK_USE_LEDC
 #define EXAMPLE_SPI_CAM_0_XCLK_TIMER                    CONFIG_EXAMPLE_SPI_CAM_0_XCLK_TIMER
 #define EXAMPLE_SPI_CAM_0_XCLK_TIMER_CHANNEL            CONFIG_EXAMPLE_SPI_CAM_0_XCLK_TIMER_CHANNEL
-#endif /* CONFIG_EXAMPLE_SPI_CAM_XCLK_USE_LEDC */
+#endif /* CONFIG_EXAMPLE_SPI_CAM_0_XCLK_USE_LEDC */
 
 #if CONFIG_EXAMPLE_ENABLE_SPI_CAM_1_SENSOR
 #define EXAMPLE_ENABLE_SPI_CAM_1_SENSOR                 1
-#if CONFIG_EXAMPLE_SCCB_I2C_INIT_BY_APP
-#define EXAMPLE_SPI_CAM_1_SCCB_I2C_PORT                 EXAMPLE_SCCB_I2C_PORT_INIT_BY_APP
-#else /* CONFIG_EXAMPLE_SCCB_I2C_INIT_BY_APP */
-#define EXAMPLE_SPI_CAM_1_SCCB_I2C_PORT                 CONFIG_EXAMPLE_SPI_CAM_1_SCCB_I2C_PORT
-#endif /* CONFIG_EXAMPLE_SCCB_I2C_INIT_BY_APP */
-#define EXAMPLE_SPI_CAM_1_SCCB_I2C_FREQ                 CONFIG_EXAMPLE_SPI_CAM_1_SCCB_I2C_FREQ
+#if CONFIG_EXAMPLE_SCCB_INIT_BY_APP
+#define EXAMPLE_SPI_CAM_1_SCCB_PORT                 EXAMPLE_SCCB_PORT_INIT_BY_APP
+#else /* CONFIG_EXAMPLE_SCCB_INIT_BY_APP */
+#define EXAMPLE_SPI_CAM_1_SCCB_PORT                 CONFIG_EXAMPLE_SPI_CAM_1_SCCB_PORT
+#endif /* CONFIG_EXAMPLE_SCCB_INIT_BY_APP */
+#define EXAMPLE_SPI_CAM_1_SCCB_FREQ                 CONFIG_EXAMPLE_SPI_CAM_1_SCCB_FREQ
 
 #define EXAMPLE_SPI_CAM_1_SPI_PORT                      CONFIG_EXAMPLE_SPI_CAM_1_SPI_PORT
 
@@ -194,6 +211,14 @@ typedef void *example_encoder_handle_t;
  * @brief Example storage handle
  */
 typedef void *example_storage_handle_t;
+
+/**
+ * @brief Example video event target
+ */
+typedef enum example_video_event_target {
+    EXAMPLE_VIDEO_EVENT_TARGET_MIPI_CSI = 0,
+    EXAMPLE_VIDEO_EVENT_TARGET_MAX,
+} example_video_event_target_t;
 
 /**
  * @brief Example encoder configuration
@@ -401,6 +426,27 @@ esp_err_t example_msc_storage_in_use_by_usb_host(example_storage_handle_t handle
  * @note: This function is not thread-safe.
  */
 esp_err_t example_storage_get_capacity(example_storage_handle_t handle, uint64_t *capacity);
+
+#if CONFIG_EXAMPLE_ENABLE_MIPI_CSI_EVENT && ESP_VIDEO_CSI_DRIVER_HAS_EVENT && EXAMPLE_ENABLE_MIPI_CSI_CAM_SENSOR
+/**
+ * @brief Initialize the video event task
+ *
+ * @param target: the target of the video event
+ * @param fd: the file descriptor of the video device
+ *
+ * @return ESP_OK on success, otherwise an error code
+ */
+esp_err_t example_video_event_init(example_video_event_target_t target, int fd);
+
+/**
+ * @brief Deinitialize the video event task
+ *
+ * @param target: the target of the video event
+ *
+ * @return ESP_OK on success, otherwise an error code
+ */
+esp_err_t example_video_event_deinit(example_video_event_target_t target);
+#endif /* CONFIG_EXAMPLE_ENABLE_MIPI_CSI_EVENT && ESP_VIDEO_CSI_DRIVER_HAS_EVENT && EXAMPLE_ENABLE_MIPI_CSI_CAM_SENSOR */
 
 #ifdef __cplusplus
 }

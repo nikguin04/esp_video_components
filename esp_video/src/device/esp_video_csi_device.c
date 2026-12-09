@@ -12,6 +12,8 @@
 #include "esp_attr.h"
 #include "esp_check.h"
 #include "hal/isp_ll.h"
+#include "hal/efuse_hal.h"
+#include "soc/chip_revision.h"
 #include "esp_ldo_regulator.h"
 #include "esp_cam_ctlr.h"
 #include "esp_cam_ctlr_csi.h"
@@ -40,8 +42,6 @@
 #define CSI_CTRL_ID                 0 // ESP32-P4 only supports one CSI controller, so the controller ID is fixed to 0
 #define CSI_QUEUE_ITEMS             1 // CSI queue items is fixed to 1 to avoid buffer allocation and deallocation in the video device
 
-#define ISP_CLK_FREQ_HZ             (80 * 1000 * 1000) // ISP clock frequency is fixed to 80MHz for ESP32-P4
-
 #define V4L2_DEFAULT_OUT_COLOR      V4L2_PIX_FMT_RGB565 // Default output color is RGB565 for ESP32-P4 when input is RAW8
 
 #define ISP_CROP_MIN_WIDTH          32
@@ -54,6 +54,10 @@ struct csi_video {
     color_raw_element_order_t bayer_order;
     isp_color_range_t yuv_range;
     isp_yuv_conv_std_t yuv_std;
+
+    /* Filled by start_init_config, copied to the fields above by commit_init_config. */
+    esp_video_csi_isp_in_out_format_t pending_in_out_format;
+    color_raw_element_order_t pending_bayer_order;
 
     esp_ldo_channel_handle_t ldo_handle;
 
@@ -101,27 +105,51 @@ static esp_err_t csi_get_input_bayer_order(const esp_cam_sensor_isp_info_t *isp_
     return ret;
 }
 
-static esp_err_t csi_start_init_config(esp_video_device_common_t *common, esp_video_device_common_init_data_t *config)
+static esp_err_t csi_prepare_format(const esp_cam_sensor_format_t *sensor_fmt,
+                                    uint32_t *v4l2_format,
+                                    esp_video_csi_isp_in_out_format_t *in_out_format,
+                                    color_raw_element_order_t *bayer_order)
 {
-    const esp_cam_sensor_format_t *sensor_fmt = common->sensor_format;
-    struct csi_video *csi_video = (struct csi_video *)common->priv;
     uint32_t csi_output_v4l2_fmt = 0;
 
     if (sensor_fmt->isp_info) {
         csi_output_v4l2_fmt = V4L2_DEFAULT_OUT_COLOR;
     }
 
-    ESP_RETURN_ON_ERROR(esp_video_csi_check_format(sensor_fmt->format, csi_output_v4l2_fmt, &csi_video->in_out_format), TAG, "failed to check CSI format");
-    ESP_RETURN_ON_ERROR(csi_get_input_bayer_order(sensor_fmt->isp_info, &csi_video->bayer_order), TAG, "failed to get bayer order");
+    ESP_RETURN_ON_ERROR(esp_video_csi_check_format(sensor_fmt->format, csi_output_v4l2_fmt, in_out_format),
+                        TAG, "failed to check CSI format");
+    ESP_RETURN_ON_ERROR(csi_get_input_bayer_order(sensor_fmt->isp_info, bayer_order),
+                        TAG, "failed to get bayer order");
 
+    if (v4l2_format) {
+        *v4l2_format = csi_output_v4l2_fmt;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t csi_start_init_config(esp_video_device_common_t *common, const esp_cam_sensor_format_t *sensor_fmt,
+                                       esp_video_device_common_init_data_t *config)
+{
+    struct csi_video *csi_video = (struct csi_video *)common->priv;
+
+    return csi_prepare_format(sensor_fmt, &config->v4l2_format,
+                              &csi_video->pending_in_out_format, &csi_video->pending_bayer_order);
+}
+
+static void csi_commit_init_config(esp_video_device_common_t *common, const esp_cam_sensor_format_t *sensor_fmt,
+                                   const esp_video_device_common_init_data_t *config)
+{
+    struct csi_video *csi_video = (struct csi_video *)common->priv;
+
+    (void)sensor_fmt;
+    (void)config;
+    csi_video->in_out_format = csi_video->pending_in_out_format;
+    csi_video->bayer_order = csi_video->pending_bayer_order;
     csi_video->yuv_range = ISP_COLOR_RANGE_FULL;
     csi_video->yuv_std = ISP_YUV_CONV_STD_BT601;
 #if ESP_VIDEO_ISP_DEVICE_CROP
     csi_video->set_crop = false;
 #endif
-
-    config->v4l2_format = csi_output_v4l2_fmt;
-    return ESP_OK;
 }
 
 static esp_err_t csi_video_init(esp_video_device_common_t *common)
@@ -139,7 +167,7 @@ static esp_err_t csi_video_init(esp_video_device_common_t *common)
     return ESP_OK;
 }
 
-static esp_err_t start_csi_ctlr(esp_video_device_common_t *common, esp_cam_ctlr_handle_t *cam_ctrl_handle_ret)
+static esp_err_t start_csi_ctlr(esp_video_device_common_t *common, esp_cam_ctlr_handle_t *cam_ctrl_handle_ret, bool isp_swap_short_required, bool swap_input_8bit_required)
 {
     struct csi_video *csi_video = (struct csi_video *)common->priv;
     const esp_cam_sensor_format_t *sensor_format = common->sensor_format;
@@ -165,15 +193,30 @@ static esp_err_t start_csi_ctlr(esp_video_device_common_t *common, esp_cam_ctlr_
 
 #if ESP_VIDEO_CSI_DEVICE_SWAP_SHORT
     /**
-     * If the sensor output format is YUV422, enable 16-bit swap for input data
+     * If the ISP swap short is required, don't enable 16-bit swap for input data
+     * because the ISP swap short will handle the data swapping.
      */
-    if (sensor_format->format == ESP_CAM_SENSOR_PIXFORMAT_YUV422_YUYV ||
-            sensor_format->format == ESP_CAM_SENSOR_PIXFORMAT_YUV422_UYVY) {
-        csi_config.input_16bit_swap_en = true;
+    if (!isp_swap_short_required) {
+        /**
+         * If the sensor output format is YUV422, enable 16-bit swap for input data
+         */
+        if (sensor_format->format == ESP_CAM_SENSOR_PIXFORMAT_YUV422_YUYV ||
+                sensor_format->format == ESP_CAM_SENSOR_PIXFORMAT_YUV422_UYVY) {
+            csi_config.input_16bit_swap_en = true;
 
-        ESP_LOGI(TAG, "16-bit HW swap enabled");
-    } else {
-        ESP_LOGD(TAG, "16-bit HW not enabled");
+            ESP_LOGI(TAG, "16-bit HW swap enabled");
+        } else {
+            ESP_LOGD(TAG, "16-bit HW not enabled");
+        }
+    }
+#endif
+
+#if ESP_VIDEO_CSI_DRIVER_HAS_8BIT_SWAP
+    /**
+     * If the ISP swap short is required and the input data is 8-bit, enable 8-bit swap for CSI input data
+     */
+    if (isp_swap_short_required && swap_input_8bit_required) {
+        csi_config.input_8bit_swap_en  = true;
     }
 #endif
 
@@ -184,9 +227,19 @@ static esp_err_t start_csi_ctlr(esp_video_device_common_t *common, esp_cam_ctlr_
     return ESP_OK;
 }
 
-static esp_err_t start_csi_swap_short(esp_video_device_common_t *common)
+static esp_err_t start_csi_swap_short(esp_video_device_common_t *common, bool isp_swap_short_required)
 {
 #if ESP_VIDEO_CSI_DEVICE_SW_SWAP_SHORT
+    /**
+     * If the ISP swap short is required, don't start software swap short
+     */
+    if (isp_swap_short_required) {
+        ESP_LOGD(TAG, "ISP swap short is required, skipping SW swap short");
+        return ESP_OK;
+    } else {
+        ESP_LOGD(TAG, "ISP swap short is not required, starting SW swap short");
+    }
+
     const esp_cam_sensor_format_t *sensor_format = common->sensor_format;
     struct csi_video *csi_video = (struct csi_video *)common->priv;
     struct esp_video *video = common->video;
@@ -246,12 +299,14 @@ static esp_err_t remove_isp_proc(isp_proc_handle_t isp_proc)
  *
  * @param state MIPI-CSI state object
  * @param state MIPI-CSI V4L2 capture format
+ * @param isp_swap_short_required Whether ISP swap short is required
+ * @param swap_input_8bit_required Whether swap mode is 8-bit for input data is required
  *
  * @return
  *      - ESP_OK on success
  *      - Others if failed
  */
-static esp_err_t start_isp(esp_video_device_common_t *common)
+static esp_err_t start_isp(esp_video_device_common_t *common, bool isp_swap_short_required, bool swap_input_8bit_required)
 {
     esp_err_t ret;
     isp_proc_handle_t isp_proc;
@@ -265,7 +320,6 @@ static esp_err_t start_isp(esp_video_device_common_t *common)
 
     esp_isp_processor_cfg_t isp_config = {
         .clk_src = ISP_CLK_SRC_DEFAULT,
-        .clk_hz = ISP_CLK_FREQ_HZ,
         .input_data_source = ISP_INPUT_DATA_SOURCE_CSI, // Force input data source to CSI
         .has_line_start_packet = mipi_info->line_sync_en,
         .has_line_end_packet = mipi_info->line_sync_en,
@@ -283,7 +337,37 @@ static esp_err_t start_isp(esp_video_device_common_t *common)
 #endif
     };
 
+#if ESP_VIDEO_ISP_DRIVER_HAS_BYTE_SWAP
+    /**
+     * Only CSI supports 8-bit swap, so if the swap mode is 8-bit, no need to enable byte swap for ISP
+     */
+    if (isp_swap_short_required && !swap_input_8bit_required) {
+        isp_config.flags.byte_swap_en = true;
+    }
+#endif
+
+    // Set clk_hz according to clk_src
+    switch (isp_config.clk_src) {
+    case ISP_CLK_SRC_XTAL:
+        isp_config.clk_hz = 40000000; // 40MHz XTAL typical for ESP chips
+        break;
+    case ISP_CLK_SRC_PLL160:
+        isp_config.clk_hz = 160000000; // 160MHz PLL
+        break;
+    case ISP_CLK_SRC_PLL240: // Default value
+    default:
+        isp_config.clk_hz = 240000000; // 240MHz PLL
+        break;
+    }
     ESP_RETURN_ON_ERROR(esp_isp_new_processor(&isp_config, &isp_proc), TAG, "failed to new ISP");
+
+#if CONFIG_ESP_VIDEO_DISABLE_ISP_ERROR_INTERRUPT
+#if ESP_VIDEO_CSI_DRIVER_HAS_EVENT
+    isp_ll_enable_intr(&ISP, ISP_LL_EVENT_ERROR_MASK, false);
+#else
+    ESP_LOGD(TAG, "This version of ISP driver does not support to disable ISP error interrupt");
+#endif
+#endif
 
     bool crop_required = false;
 #if ESP_VIDEO_ISP_DEVICE_CROP
@@ -333,10 +417,32 @@ static esp_err_t stop_isp(esp_video_device_common_t *common)
 static esp_err_t csi_video_start(esp_video_device_common_t *common, esp_cam_ctlr_handle_t *cam_ctrl_handle_ret)
 {
     esp_err_t ret = ESP_OK;
+    bool isp_swap_short_required = false;
+    bool swap_input_8bit_required = false;
 
-    ESP_RETURN_ON_ERROR(start_csi_swap_short(common), TAG, "failed to start CSI swap short");
-    ESP_GOTO_ON_ERROR(start_csi_ctlr(common, cam_ctrl_handle_ret), fail_0, TAG, "failed to start CSI ctlr");
-    ESP_GOTO_ON_ERROR(start_isp(common), fail_1, TAG, "failed to start ISP");
+#if ESP_VIDEO_ISP_DRIVER_HAS_BYTE_SWAP
+    uint32_t data_seq = ESP_CAM_SENSOR_DATA_SEQ_NONE;
+    if (esp_cam_sensor_get_para_value(common->cam.sensor, ESP_CAM_SENSOR_DATA_SEQ, &data_seq, sizeof(data_seq)) == ESP_OK) {
+        if (data_seq == ESP_CAM_SENSOR_DATA_SEQ_WORD_INTERNAL_SWAPPED) {
+            isp_swap_short_required = true;
+            ESP_LOGI(TAG, "ISP swap short enabled");
+        }
+    }
+#endif
+
+#if ESP_VIDEO_CSI_DRIVER_HAS_8BIT_SWAP
+    unsigned chip_version = efuse_hal_chip_revision();
+    /**
+     * Only ESP32P4 chips with version 300 and above support 8-bit swap mode
+     */
+    if (ESP_CHIP_REV_ABOVE(chip_version, 300)) {
+        swap_input_8bit_required = true;
+    }
+#endif
+
+    ESP_RETURN_ON_ERROR(start_csi_swap_short(common, isp_swap_short_required), TAG, "failed to start CSI swap short");
+    ESP_GOTO_ON_ERROR(start_csi_ctlr(common, cam_ctrl_handle_ret, isp_swap_short_required, swap_input_8bit_required), fail_0, TAG, "failed to start CSI ctlr");
+    ESP_GOTO_ON_ERROR(start_isp(common, isp_swap_short_required, swap_input_8bit_required), fail_1, TAG, "failed to start ISP");
 
     return ESP_OK;
 
@@ -351,6 +457,10 @@ fail_0:
 static esp_err_t csi_video_stop(esp_video_device_common_t *common)
 {
     ESP_RETURN_ON_ERROR(stop_isp(common), TAG, "failed to stop ISP");
+
+    /**
+     * This function check resource internally, so it can be called even if the CSI swap short is not started
+     */
     stop_csi_swap_short(common);
 
     return ESP_OK;
@@ -468,9 +578,25 @@ static esp_err_t csi_check_enum_framesizes(esp_video_device_common_t *common, st
     return ESP_OK;
 }
 
-static const esp_video_device_intf_t s_csi_device_intf = {
+#if ESP_VIDEO_CSI_DRIVER_HAS_EVENT
+static esp_err_t csi_video_subscribe_event(esp_video_device_common_t *common, struct v4l2_event_subscription *sub)
+{
+    if (sub->type != V4L2_EVENT_ESP_MIPI_CSI_ERROR) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t csi_video_unsubscribe_event(esp_video_device_common_t *common, struct v4l2_event_subscription *sub)
+{
+    return ESP_OK;
+}
+#endif
+/* Read by the camera ISRs (common->intf), which may run while the flash is written */
+static const DRAM_ATTR esp_video_device_intf_t s_csi_device_intf = {
     .init              = csi_video_init,
     .start_init_config = csi_start_init_config,
+    .commit_init_config = csi_commit_init_config,
     .deinit            = csi_video_deinit,
     .start             = csi_video_start,
     .stop              = csi_video_stop,
@@ -480,6 +606,10 @@ static const esp_video_device_intf_t s_csi_device_intf = {
     .check_enum_framesizes = csi_check_enum_framesizes,
 #if CONFIG_ESP_VIDEO_ENABLE_ISP_VIDEO_DEVICE && ESP_VIDEO_ISP_DEVICE_CROP
     .set_selection     = csi_set_selection,
+#endif
+#if ESP_VIDEO_CSI_DRIVER_HAS_EVENT
+    .subscribe_event = csi_video_subscribe_event,
+    .unsubscribe_event = csi_video_unsubscribe_event,
 #endif
 };
 
@@ -496,6 +626,17 @@ esp_err_t esp_video_create_csi_video_device(esp_cam_sensor_device_t *sensor, con
 {
     esp_err_t ret;
     struct csi_video *csi_video;
+
+#if CONFIG_ESP_VIDEO_ENABLE_ISP_VIDEO_DEVICE
+    /**
+     * Set ISP initial statistics windows to the full sensor area.
+     */
+    esp_cam_sensor_format_t sensor_format;
+    if (esp_cam_sensor_get_format(sensor, &sensor_format) != ESP_OK) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    esp_video_isp_video_device_set_stats_windows(0, 0, sensor_format.width - 1, sensor_format.height - 1);
+#endif
 
     csi_video = heap_caps_calloc(1, sizeof(struct csi_video), MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
     if (!csi_video) {
@@ -556,6 +697,70 @@ esp_err_t esp_video_csi_video_device_add_motor(esp_cam_motor_device_t *motor_dev
 
     return ESP_OK;
 }
+
+#if CONFIG_ESP_VIDEO_ENABLE_MIPI_CSI_IRCUT_SUPPORT
+/**
+ * @brief Add IR-Cut device to MIPI-CSI video device
+ *
+ * @param ircut_dev IR-Cut device
+ *
+ * @return
+ *      - ESP_OK on success
+ *      - Others if failed
+ */
+esp_err_t esp_video_csi_video_device_add_ircut(esp_cam_ircut_device_t *ircut_dev)
+{
+    struct esp_video *video;
+    esp_video_device_common_t *common;
+
+    video = esp_video_device_get_object(CSI_NAME);
+    if (!video) {
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    common = VIDEO_PRIV_DATA(esp_video_device_common_t *, video);
+
+    if (common->cam.ircut) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    common->cam.ircut = ircut_dev;
+
+    return ESP_OK;
+}
+#endif
+
+#if CONFIG_ESP_VIDEO_ENABLE_MIPI_CSI_LED_SUPPORT
+/**
+ * @brief Add supplemental LED device to MIPI-CSI video device
+ *
+ * @param led_dev LED device
+ *
+ * @return
+ *      - ESP_OK on success
+ *      - Others if failed
+ */
+esp_err_t esp_video_csi_video_device_add_led(esp_cam_led_device_t *led_dev)
+{
+    struct esp_video *video;
+    esp_video_device_common_t *common;
+
+    video = esp_video_device_get_object(CSI_NAME);
+    if (!video) {
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    common = VIDEO_PRIV_DATA(esp_video_device_common_t *, video);
+
+    if (common->cam.led) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    common->cam.led = led_dev;
+
+    return ESP_OK;
+}
+#endif
 
 /**
  * @brief Destroy MIPI-CSI video device

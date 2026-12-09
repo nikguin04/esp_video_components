@@ -9,8 +9,17 @@ set(srcs "src/esp_video_buffer.c"
 
 set(include_dirs "include")
 set(priv_include_dirs "private_include")
-set(priv_requires "vfs")
+set(priv_requires "vfs"  "esp_timer")
 set(requires "esp_driver_cam" "esp_cam_sensor" "lwip")
+
+# esp_driver_i3c is available starting with ESP-IDF v6.1.0, same gate as ESP_SCCB_I3C_SUPPORTED.
+if(CONFIG_SOC_I3C_MASTER_SUPPORTED AND "${IDF_VERSION_MAJOR}.${IDF_VERSION_MINOR}.${IDF_VERSION_PATCH}" VERSION_GREATER_EQUAL "6.1.0")
+    list(APPEND requires "esp_driver_i3c")
+endif()
+
+if(CONFIG_IDF_TARGET_ESP32P4)
+    list(APPEND priv_requires "esp_hal_cam")
+endif()
 
 if(CONFIG_IDF_TARGET_ESP32P4)
     if(CONFIG_ESP_VIDEO_ENABLE_SWAP_SHORT)
@@ -29,7 +38,7 @@ if(CONFIG_ESP_VIDEO_ENABLE_MIPI_CSI_VIDEO_DEVICE)
 endif()
 
 if(CONFIG_ESP_VIDEO_ENABLE_DVP_VIDEO_DEVICE)
-    list(APPEND srcs "src/device/esp_video_dvp_device.c")
+    list(APPEND srcs "src/device/esp_video_dvp_device.c" "src/device/esp_video_dvp_format.c")
 endif()
 
 if(CONFIG_ESP_VIDEO_ENABLE_SPI_VIDEO_DEVICE)
@@ -37,15 +46,21 @@ if(CONFIG_ESP_VIDEO_ENABLE_SPI_VIDEO_DEVICE)
 endif()
 
 if(CONFIG_ESP_VIDEO_ENABLE_USB_UVC_VIDEO_DEVICE)
-    list(APPEND srcs "src/device/esp_video_usb_uvc_device.c")
+    list(APPEND srcs "src/device/esp_video_usb_uvc_device.c"
+                     "src/device/esp_video_uvc_h264_xu.c"
+                     "src/device/esp_video_uvc_camera_terminal.c")
 endif()
 
 if(CONFIG_ESP_VIDEO_ENABLE_H264_VIDEO_DEVICE)
     list(APPEND srcs "src/device/esp_video_h264_device.c")
 endif()
 
-if(CONFIG_ESP_VIDEO_ENABLE_JPEG_VIDEO_DEVICE)
-    list(APPEND srcs "src/device/esp_video_jpeg_device.c")
+if(CONFIG_ESP_VIDEO_ENABLE_JPEG_ENC_VIDEO_DEVICE)
+    list(APPEND srcs "src/device/esp_video_jpeg_enc_device.c")
+endif()
+
+if(CONFIG_ESP_VIDEO_ENABLE_JPEG_DEC_VIDEO_DEVICE)
+    list(APPEND srcs "src/device/esp_video_jpeg_dec_device.c")
 endif()
 
 if(CONFIG_ESP_VIDEO_ENABLE_ISP)
@@ -66,7 +81,7 @@ include(package_manager)
 cu_pkg_define_version(${CMAKE_CURRENT_LIST_DIR})
 
 if(CONFIG_ESP_VIDEO_ENABLE_ISP_PIPELINE_CONTROLLER)
-    idf_component_optional_requires(PRIVATE "esp_ipa")
+    idf_component_optional_requires(PUBLIC "esp_ipa")
 endif()
 
 if(CONFIG_IDF_TARGET_ESP32P4)
@@ -76,11 +91,7 @@ if(CONFIG_IDF_TARGET_ESP32P4)
     endif()
 
     if(CONFIG_ESP_VIDEO_ENABLE_H264_VIDEO_DEVICE)
-        idf_component_optional_requires(PRIVATE "esp_h264")
-    endif()
-
-    if(CONFIG_ESP_VIDEO_ENABLE_SWAP_SHORT_PERF_LOG)
-        idf_component_optional_requires(PRIVATE "esp_timer")
+        idf_component_optional_requires(PRIVATE "esp_h264" "espressif__esp_h264")
     endif()
 
     if(CONFIG_ESP_VIDEO_ENABLE_BITSCRAMBLER)
@@ -96,7 +107,7 @@ if(CONFIG_IDF_TARGET_ESP32P4)
     endif()
 endif()
 
-if(CONFIG_ESP_VIDEO_ENABLE_HW_JPEG_VIDEO_DEVICE)
+if(CONFIG_ESP_VIDEO_ENABLE_HW_JPEG_ENC_VIDEO_DEVICE OR CONFIG_ESP_VIDEO_ENABLE_HW_JPEG_DEC_VIDEO_DEVICE)
     # Supply the header files to applications
     idf_component_optional_requires(PUBLIC "esp_driver_jpeg")
 endif()

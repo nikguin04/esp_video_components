@@ -3,7 +3,20 @@
 ## Example Layout
 * [capture_stream](https://github.com/espressif/esp-video-components/tree/master/esp_video/examples/capture_stream) demonstrates how to open video device and capture image data from the device.
 
+* [ae_meter](https://github.com/espressif/esp-video-components/tree/master/esp_video/examples/ae_meter) shows the camera on a MIPI DSI panel and changes AE metering, AF windows and weights, luma target offset, and AWB color temperature from the serial console.
+
+* [touch_3a](https://github.com/espressif/esp-video-components/tree/master/esp_video/examples/touch_3a) shows the camera on a MIPI DSI panel with GT911 touch for AE spot metering, AF near/far focus on `af_win0`, AWB color temperature buttons, and a sun/reset bar.
+
+* [manual_exp_gain](https://github.com/espressif/esp-video-components/tree/master/esp_video/examples/manual_exp_gain) shows the camera on a MIPI DSI panel, disables AGC, and sets sensor exposure and gain from the serial console.
+
 * [image_storage](https://github.com/espressif/esp-video-components/tree/master/esp_video/examples/image_storage) demonstrates how to store image data and video stream data to an SD card or flash.
+
+* [fast_startup/deep_sleep](https://github.com/espressif/esp-video-components/tree/master/esp_video/examples/fast_startup/deep_sleep) demonstrates fast startup after deep sleep by restoring IPA state from RTC memory and saving the first frame to an SD card.
+* [fast_startup/nvs](https://github.com/espressif/esp-video-components/tree/master/esp_video/examples/fast_startup/nvs) demonstrates fast startup after power off by restoring IPA state from NVS and saving the first frame to an SD card.
+
+* [software_aov/deep_sleep](https://github.com/espressif/esp-video-components/tree/master/esp_video/examples/software_aov/deep_sleep) and [software_aov/light_sleep](https://github.com/espressif/esp-video-components/tree/master/esp_video/examples/software_aov/light_sleep) are a software AOV flow, not hardware-native AOV. They capture one frame per sleep cycle on MIPI-CSI, DVP, or another camera interface, with a time gap between frames, and do not include recognition or analysis. ESP-IDF v5.5.2 or later is required. See the [Software AOV solution](../../docs/zh_CN/Solutions/software_aov.rst).
+
+* [Memory To Memory](https://github.com/espressif/esp-video-components/tree/master/esp_video/examples/m2m) demonstrates how to encode or decode streams using the M2M video devices.
 
 * [simple_video_server](https://github.com/espressif/esp-video-components/tree/master/esp_video/examples/simple_video_server) shows how to set up a local server and then preview and download images through the server.
 

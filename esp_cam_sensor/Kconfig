@@ -1,20 +1,29 @@
 menu "Espressif Camera Sensors Configurations"
     menu "Camera Sensor Configuration"
         menu "Select and Set Camera Sensor"
+            rsource "sensors/bf20a6/Kconfig.bf20a6"
+            rsource "sensors/bf3031/Kconfig.bf3031"
+            rsource "sensors/bf3045/Kconfig.bf3045"
             rsource "sensors/bf3901/Kconfig.bf3901"
             rsource "sensors/bf3925/Kconfig.bf3925"
             rsource "sensors/bf3a03/Kconfig.bf3a03"
-            rsource "sensors/bf20a6/Kconfig.bf20a6"
-            rsource "sensors/bf3045/Kconfig.bf3045"
             rsource "sensors/gc0308/Kconfig.gc0308"
+            rsource "sensors/gc032a/Kconfig.gc032a"
+            rsource "sensors/gc2053/Kconfig.gc2053"
             rsource "sensors/gc2145/Kconfig.gc2145"
+            rsource "sensors/gc2607/Kconfig.gc2607"
+            rsource "sensors/gc4053/Kconfig.gc4053"
+            rsource "sensors/jxh63p/Kconfig.jxh63p"
             rsource "sensors/lt6911/Kconfig.lt6911"
+            rsource "sensors/mat130a/Kconfig.mat130a"
             rsource "sensors/mira220/Kconfig.mira220"
+            rsource "sensors/mit245/Kconfig.mit245"
             rsource "sensors/mt9d111/Kconfig.mt9d111"
             rsource "sensors/os02n10/Kconfig.os02n10"
             rsource "sensors/os04c10/Kconfig.os04c10"
             rsource "sensors/ov2640/Kconfig.ov2640"
             rsource "sensors/ov2710/Kconfig.ov2710"
+            rsource "sensors/ov3640/Kconfig.ov3640"
             rsource "sensors/ov3660/Kconfig.ov3660"
             rsource "sensors/ov5640/Kconfig.ov5640"
             rsource "sensors/ov5645/Kconfig.ov5645"
@@ -24,12 +33,18 @@ menu "Espressif Camera Sensors Configurations"
             rsource "sensors/sc030iot/Kconfig.sc030iot"
             rsource "sensors/sc035hgs/Kconfig.sc035hgs"
             rsource "sensors/sc101iot/Kconfig.sc101iot"
+            rsource "sensors/sc121at/Kconfig.sc121at"
+            rsource "sensors/sc132gs/Kconfig.sc132gs"
+            rsource "sensors/sc1346/Kconfig.sc1346"
             rsource "sensors/sc202cs/Kconfig.sc202cs"
+            rsource "sensors/sc2331/Kconfig.sc2331"
             rsource "sensors/sc2336/Kconfig.sc2336"
+            rsource "sensors/sc2337p/Kconfig.sc2337p"
             rsource "sensors/sp0a39/Kconfig.sp0a39"
             rsource "sensors/sti2250/Kconfig.sti2250"
-            rsource "sensors/arducam/pivariety/Kconfig.pivariety"
+            rsource "sensors/tc358743/Kconfig.tc358743"
             rsource "sensors/arducam/imx500/Kconfig.arducam_imx500"
+            rsource "sensors/arducam/pivariety/Kconfig.pivariety"
         endmenu
 
         config CAMERA_SENSOR_XCLK_INPUT_24M
@@ -346,4 +361,68 @@ menu "Espressif Camera Sensors Configurations"
                 Consider to the message process operations may not cost much time, so default value of 23 provides
                 good performance for most applications.
     endif
+
+    choice CAMERA_SENSOR_MOTOR_DETECT_METHOD
+        prompt "Choose camera sensor and motor detection method"
+        default CAMERA_SENSOR_MOTOR_DETECT_METHOD_DYNAMIC_LINK
+        help
+            Specify how the camera sensor and motor detection functions and configuration data are included in the firmware.
+
+        config CAMERA_SENSOR_MOTOR_DETECT_METHOD_DYNAMIC_LINK
+            bool "Dynamic linking of camera sensor and motor detection functions"
+            help
+                Automatically include all available camera sensor and motor detection functions and related configuration data
+                in firmware via the esp_cam_sensor_detect_fn and esp_cam_motor_detect_fn sections in flash memory.
+
+                In this mode, the linker retains all detection functions and configuration data, even if they are not
+                explicitly referenced by the application code. This ensures that auto-detection works for all supported
+                sensors and motors but will increase the overall firmware size.
+
+        config CAMERA_SENSOR_MOTOR_DETECT_METHOD_STATIC_STORE
+            bool "Static inclusion of camera sensor and motor detection objects"
+            help
+                Only include the detection functions and configuration data for sensors and motors that are actually referenced by
+                the application, with data stored in a flash-based C-language array.
+
+                With this mode, if detection functions or data are unused in your application, the linker will exclude
+                them from the final firmware, resulting in a smaller binary size.
+    endchoice
+
+    menu "Camera IRCUT Control Configuration"
+        rsource "ircuts/ap1511b/Kconfig.ap1511b"
+
+        config CAMERA_IRCUT_DEVICE_USED
+            bool
+            default n
+            help
+                Internal configuration flag indicating whether any camera IRCUT driver is enabled.
+
+                This flag is automatically set when any IRCUT driver is enabled in the configuration. It is used
+                internally by the build system to include necessary IRCUT libraries and initialization code.
+    endmenu
+
+    menu "Camera Ambient Light Sensor Control Configuration"
+        depends on SOC_ISP_SUPPORTED
+        
+        rsource "als/pt1411/Kconfig.pt1411"
+
+        config CAMERA_ALS_DEVICE_USED
+            bool
+            default n
+            help
+                Internal configuration flag indicating whether any camera ALS(Ambient light sensor) driver is enabled.
+    endmenu
+
+    menu "Camera LED Control Configuration"
+        depends on SOC_ISP_SUPPORTED
+        
+        rsource "leds/ir2835/Kconfig.ir2835"
+        rsource "leds/tcj60/Kconfig.tcj60"
+
+        config CAMERA_LED_DEVICE_USED
+            bool
+            default n
+            help
+                Internal configuration flag indicating whether any camera LED driver is enabled.
+    endmenu
 endmenu
