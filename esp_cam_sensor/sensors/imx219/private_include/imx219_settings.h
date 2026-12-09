@@ -15,8 +15,14 @@ extern "C" {
 #include "imx219_regs.h"
 #include "imx219_types.h"
 
-#define IMX219_IDI_CLOCK_RATE_1920x1080_30FPS      (81666700ULL)
-#define IMX219_MIPI_CSI_LINE_RATE_1920x1080_30FPS  (IMX219_IDI_CLOCK_RATE_1920x1080_30FPS * 5)
+/*
+ * MIPI link rate: the PLL registers in the mode table (24 MHz / 3 * 114)
+ * produce a 456 MHz link frequency, i.e. 912 Mbps per lane. This value is
+ * what the CSI receiver gets configured from, so it must match the sensor's
+ * PLL programming. The previous 81666700 * 5 value was inherited from another
+ * sensor's driver and did not match.
+ */
+#define IMX219_MIPI_CSI_LINE_RATE_2LANE  912000000
 
 
 static const imx219_reginfo_t imx219_mipi_reset_regs[] = {
