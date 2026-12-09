@@ -41,6 +41,15 @@ struct imx219_cam {
 #endif
 #define delay_ms(ms)  vTaskDelay((ms > portTICK_PERIOD_MS ? ms/ portTICK_PERIOD_MS : 1))
 
+/*
+ * V4L2_CID_EXPOSURE_ABSOLUTE works in 100 us units and esp_video passes the
+ * value straight through to the sensor driver, so this driver converts
+ * to/from sensor lines (one line is IMX219_TLINE_NS nanoseconds) itself,
+ * the same way the other sensors in this component do.
+ */
+#define IMX219_EXP_LINES_TO_V4L2(lines)  ((uint32_t)(((uint64_t)(lines) * IMX219_TLINE_NS + 50000) / 100000))
+#define IMX219_EXP_V4L2_TO_LINES(v)     ((uint32_t)(((uint64_t)(v) * 100000 + IMX219_TLINE_NS / 2) / IMX219_TLINE_NS))
+
 static const char *TAG = "imx219";
 
 static const uint32_t imx219_gain_val_map[] = {
@@ -293,6 +302,15 @@ static esp_err_t imx219_query_para_desc(esp_cam_sensor_device_t *dev, esp_cam_se
         qdesc->number.step = IMX219_EXPOSURE_STEP;
         qdesc->default_value = dev->cur_format->isp_info->isp_v1_info.exp_def;
         break;
+    case ESP_CAM_SENSOR_EXPOSURE_US:
+        /* esp_video maps this to V4L2_CID_EXPOSURE_ABSOLUTE, whose value is
+         * in 100 us units. The minimum must be greater than 1. */
+        qdesc->type = ESP_CAM_SENSOR_PARAM_TYPE_NUMBER;
+        qdesc->number.minimum = MAX((uint32_t)1, IMX219_EXP_LINES_TO_V4L2(IMX219_EXPOSURE_MIN));
+        qdesc->number.maximum = IMX219_EXP_LINES_TO_V4L2(dev->cur_format->isp_info->isp_v1_info.vts - IMX219_EXP_MAX_OFFSET);
+        qdesc->number.step = 1;
+        qdesc->default_value = IMX219_EXP_LINES_TO_V4L2(dev->cur_format->isp_info->isp_v1_info.exp_def);
+        break;
     case ESP_CAM_SENSOR_GAIN:
         qdesc->type = ESP_CAM_SENSOR_PARAM_TYPE_ENUMERATION;
         qdesc->enumeration.count = ARRAY_SIZE(imx219_gain_val_map);
@@ -323,6 +341,10 @@ static esp_err_t imx219_get_para_value(esp_cam_sensor_device_t *dev, uint32_t id
     switch (id) {
     case ESP_CAM_SENSOR_EXPOSURE_VAL: {
         *(uint32_t *)arg = cam_imx219->imx219_para.exposure_val;
+        break;
+    }
+    case ESP_CAM_SENSOR_EXPOSURE_US: {
+        *(uint32_t *)arg = IMX219_EXP_LINES_TO_V4L2(cam_imx219->imx219_para.exposure_val);
         break;
     }
     case ESP_CAM_SENSOR_GAIN: {
@@ -371,7 +393,8 @@ static esp_err_t imx219_set_para_value(esp_cam_sensor_device_t *dev, uint32_t id
         break;
     }
     case ESP_CAM_SENSOR_EXPOSURE_US: {
-        uint32_t lines = (uint32_t)(((uint64_t)(*(uint32_t *)arg) * 1000) / IMX219_TLINE_NS);
+        /* Value arrives in V4L2 100 us units, not raw microseconds. */
+        uint32_t lines = IMX219_EXP_V4L2_TO_LINES(*(const uint32_t *)arg);
         ret = imx219_set_exp_val(dev, lines);
         break;
     }
