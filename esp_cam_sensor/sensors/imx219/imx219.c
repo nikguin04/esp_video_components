@@ -52,6 +52,11 @@ struct imx219_cam {
 
 static const char *TAG = "imx219";
 
+/* Compile-time guard: the Kconfig default index must exist in the table. */
+#if CONFIG_CAMERA_IMX219_MIPI_IF_FORMAT_INDEX_DEFAULT >= 4
+#error "CAMERA_IMX219_MIPI_IF_FORMAT_INDEX_DEFAULT is out of range - see imx219_format_info[]"
+#endif
+
 static const uint32_t imx219_gain_val_map[] = {
     1000, 1032, 1067, 1103, 1143, 1185, 1231, 1280, 1333, 1391,
     1455, 1524, 1600, 1684, 1778, 1882, 2000, 2133, 2286, 2462,
@@ -64,8 +69,29 @@ static const uint8_t imx219_gain_reg_map[] = {
     0xa0, 0xa8, 0xb0, 0xb8, 0xc0, 0xc8, 0xd0, 0xd8, 0xe0, 0xe8,
 };
 
+/*
+ * Output modes, ordered by index:
+ *   0: 1920x1080 30fps - cropped unbinned readout, narrowest FOV
+ *   1: 1640x1232 30fps - 2x2 binned, full FOV
+ *   2: 1632x1232 30fps - the binned mode with 8 columns trimmed so the
+ *      width is a whole number of 16-pixel H.264 macroblocks
+ *   3: 3280x2464 15fps - full 8MP readout
+ * Modes 1-3 are register-identical to the reference implementation
+ * (mushBrainDave/esp32-p4-imx-camera). All crop windows start on even
+ * coordinates, so every mode is RGGB at default orientation.
+ */
+enum {
+    IMX219_FMT_1920x1080_RAW10_30FPS = 0,
+    IMX219_FMT_1640x1232_RAW10_30FPS,
+    IMX219_FMT_1632x1232_RAW10_30FPS,
+    IMX219_FMT_3280x2464_RAW10_15FPS,
+};
+
+#define IMX219_EXP_DEFAULT  0x0640
+#define IMX219_GAIN_DEFAULT 13
+
 static const esp_cam_sensor_isp_info_t imx219_isp_info[] = {
-    {
+    [IMX219_FMT_1920x1080_RAW10_30FPS] = {
         .isp_v1_info = {
             .version = SENSOR_ISP_INFO_VERSION_DEFAULT,
             .pclk = IMX219_PIXEL_RATE,
@@ -78,15 +104,51 @@ static const esp_cam_sensor_isp_info_t imx219_isp_info[] = {
              * (~30 ms at 18.904 us/line) at 1.68x analog gain - gain menu
              * index 13, register code 0x68 = 104, i.e. 256/(256-104).
              */
-            .exp_def = 0x0640,
-            .gain_def = 13,
+            .exp_def = IMX219_EXP_DEFAULT,
+            .gain_def = IMX219_GAIN_DEFAULT,
             .bayer_type = ESP_CAM_SENSOR_BAYER_RGGB,
         }
-    }
+    },
+    [IMX219_FMT_1640x1232_RAW10_30FPS] = {
+        .isp_v1_info = {
+            .version = SENSOR_ISP_INFO_VERSION_DEFAULT,
+            .pclk = IMX219_PIXEL_RATE,
+            .vts = IMX219_VTS_30FPS,
+            .hts = IMX219_HTS,
+            .tline_ns = IMX219_TLINE_NS,
+            .exp_def = IMX219_EXP_DEFAULT,
+            .gain_def = IMX219_GAIN_DEFAULT,
+            .bayer_type = ESP_CAM_SENSOR_BAYER_RGGB,
+        }
+    },
+    [IMX219_FMT_1632x1232_RAW10_30FPS] = {
+        .isp_v1_info = {
+            .version = SENSOR_ISP_INFO_VERSION_DEFAULT,
+            .pclk = IMX219_PIXEL_RATE,
+            .vts = IMX219_VTS_30FPS,
+            .hts = IMX219_HTS,
+            .tline_ns = IMX219_TLINE_NS,
+            .exp_def = IMX219_EXP_DEFAULT,
+            .gain_def = IMX219_GAIN_DEFAULT,
+            .bayer_type = ESP_CAM_SENSOR_BAYER_RGGB,
+        }
+    },
+    [IMX219_FMT_3280x2464_RAW10_15FPS] = {
+        .isp_v1_info = {
+            .version = SENSOR_ISP_INFO_VERSION_DEFAULT,
+            .pclk = IMX219_PIXEL_RATE,
+            .vts = IMX219_VTS_15FPS,
+            .hts = IMX219_HTS,
+            .tline_ns = IMX219_TLINE_NS,
+            .exp_def = IMX219_EXP_DEFAULT,
+            .gain_def = IMX219_GAIN_DEFAULT,
+            .bayer_type = ESP_CAM_SENSOR_BAYER_RGGB,
+        }
+    },
 };
 
 static const esp_cam_sensor_format_t imx219_format_info[] = {
-    {
+    [IMX219_FMT_1920x1080_RAW10_30FPS] = {
         .name = "MIPI_2lane_24Minput_RAW10_1920x1080_30fps",
         .format = ESP_CAM_SENSOR_PIXFORMAT_RAW10,
         .port = ESP_CAM_SENSOR_MIPI_CSI,
@@ -96,14 +158,68 @@ static const esp_cam_sensor_format_t imx219_format_info[] = {
         .regs = imx219_input_24M_MIPI_2lane_raw10_1920x1080_30fps,
         .regs_size = ARRAY_SIZE(imx219_input_24M_MIPI_2lane_raw10_1920x1080_30fps),
         .fps = 30,
-        .isp_info = &imx219_isp_info[0],
+        .isp_info = &imx219_isp_info[IMX219_FMT_1920x1080_RAW10_30FPS],
         .mipi_info = {
             .mipi_clk = IMX219_MIPI_BIT_RATE_HZ,
             .lane_num = 2,
             .line_sync_en = false,
         },
         .reserved = NULL,
-    }
+    },
+    [IMX219_FMT_1640x1232_RAW10_30FPS] = {
+        .name = "MIPI_2lane_24Minput_RAW10_1640x1232_30fps",
+        .format = ESP_CAM_SENSOR_PIXFORMAT_RAW10,
+        .port = ESP_CAM_SENSOR_MIPI_CSI,
+        .xclk = 24000000,
+        .width = 1640,
+        .height = 1232,
+        .regs = imx219_mode_1640x1232_regs,
+        .regs_size = ARRAY_SIZE(imx219_mode_1640x1232_regs),
+        .fps = 30,
+        .isp_info = &imx219_isp_info[IMX219_FMT_1640x1232_RAW10_30FPS],
+        .mipi_info = {
+            .mipi_clk = IMX219_MIPI_BIT_RATE_HZ,
+            .lane_num = 2,
+            .line_sync_en = false,
+        },
+        .reserved = NULL,
+    },
+    [IMX219_FMT_1632x1232_RAW10_30FPS] = {
+        .name = "MIPI_2lane_24Minput_RAW10_1632x1232_30fps",
+        .format = ESP_CAM_SENSOR_PIXFORMAT_RAW10,
+        .port = ESP_CAM_SENSOR_MIPI_CSI,
+        .xclk = 24000000,
+        .width = 1632,
+        .height = 1232,
+        .regs = imx219_mode_1632x1232_regs,
+        .regs_size = ARRAY_SIZE(imx219_mode_1632x1232_regs),
+        .fps = 30,
+        .isp_info = &imx219_isp_info[IMX219_FMT_1632x1232_RAW10_30FPS],
+        .mipi_info = {
+            .mipi_clk = IMX219_MIPI_BIT_RATE_HZ,
+            .lane_num = 2,
+            .line_sync_en = false,
+        },
+        .reserved = NULL,
+    },
+    [IMX219_FMT_3280x2464_RAW10_15FPS] = {
+        .name = "MIPI_2lane_24Minput_RAW10_3280x2464_15fps",
+        .format = ESP_CAM_SENSOR_PIXFORMAT_RAW10,
+        .port = ESP_CAM_SENSOR_MIPI_CSI,
+        .xclk = 24000000,
+        .width = 3280,
+        .height = 2464,
+        .regs = imx219_mode_3280x2464_regs,
+        .regs_size = ARRAY_SIZE(imx219_mode_3280x2464_regs),
+        .fps = 15,
+        .isp_info = &imx219_isp_info[IMX219_FMT_3280x2464_RAW10_15FPS],
+        .mipi_info = {
+            .mipi_clk = IMX219_MIPI_BIT_RATE_HZ,
+            .lane_num = 2,
+            .line_sync_en = false,
+        },
+        .reserved = NULL,
+    },
 };
 
 /*
