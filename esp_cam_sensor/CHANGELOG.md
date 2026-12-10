@@ -14,6 +14,7 @@
 - Raised the IMX219 driver's default exposure (0x0640 lines) and gain (1.68x) so frames before AE convergence are no longer dim.
 - Added `ESP_CAM_SENSOR_EXPOSURE_US` support to the IMX219 driver so `V4L2_CID_EXPOSURE_ABSOLUTE` works, converting the standard 100-us V4L2 units to sensor lines like the other sensors.
 - Aligned the IMX219 driver with the Linux kernel driver (`drivers/media/i2c/imx219.c`): exposure ceiling is now VTS - 4 (was VTS - 25, 21 lines of headroom lost), and power-up now pulses the sensor through one streaming-to-standby cycle so it enters the LP-11 idle state, as the Linux probe does. Register-level audit against the Linux driver and the reference implementation found the mode tables already bit-identical.
+- Added 1640x1232 (2x2 binned, full FOV), 1632x1232 (macroblock-aligned for H.264) and 3280x2464 (full 8MP) RAW10 modes to the IMX219 driver, register-identical to the reference implementation. All modes keep RGGB at default orientation. The 8MP mode carries a warning: it exceeds what 32 MB-PSRAM boards can buffer and the ESP32-P4 CSI datapath has an observed width ceiling around 1920-2048 pixels.
 - Added `CAMERA_IMX219_CFA_BGGR` for clone modules with the BGGR color filter variant. Measured on one such module: real light demosaics with red and blue swapped (a red object renders blue) while the synthetic test pattern stays correct, because the pattern is injected after the color filters and follows the documented position map. The option rotates the reported Bayer phase table to start from BGGR.
 
 ## 2.7.0
