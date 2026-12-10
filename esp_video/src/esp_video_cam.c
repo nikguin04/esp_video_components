@@ -368,6 +368,11 @@ static esp_err_t fill_query_ext_ctrl(struct v4l2_query_ext_ctrl *qctrl, const ch
     \
     static esp_err_t sensor_ioctl_set(esp_video_cam_t *cam, const struct control_map *map, struct v4l2_ext_control *ctrl) \
     { \
+        if (map->esp_cam_priv_id == ESP_CAM_SENSOR_IOC_S_REG || \
+                map->esp_cam_priv_id == ESP_CAM_SENSOR_IOC_G_REG) { \
+            /* Raw register access: U8-typed payload carrying esp_cam_sensor_reg_val_t */ \
+            return sensor_ioctl_exec(cam, map->esp_cam_priv_id, ctrl->p_u8, ctrl->id, true); \
+        } \
         if (map->esp_cam_priv_id != ESP_CAM_SENSOR_IOC_S_TEST_PATTERN) { \
             ESP_LOGE(TAG, "sensor command=%" PRIu32 " is not supported", map->esp_cam_priv_id); \
             return ESP_ERR_NOT_SUPPORTED; \
@@ -378,6 +383,10 @@ static esp_err_t fill_query_ext_ctrl(struct v4l2_query_ext_ctrl *qctrl, const ch
     \
     static esp_err_t sensor_ioctl_get(esp_video_cam_t *cam, const struct control_map *map, struct v4l2_ext_control *ctrl) \
     { \
+        if (map->esp_cam_priv_id == ESP_CAM_SENSOR_IOC_S_REG || \
+                map->esp_cam_priv_id == ESP_CAM_SENSOR_IOC_G_REG) { \
+            return sensor_ioctl_exec(cam, map->esp_cam_priv_id, ctrl->p_u8, ctrl->id, false); \
+        } \
         if (map->esp_cam_priv_id != ESP_CAM_SENSOR_IOC_S_TEST_PATTERN) { \
             ESP_LOGE(TAG, "sensor command=%" PRIu32 " is not supported", map->esp_cam_priv_id); \
             return ESP_ERR_NOT_SUPPORTED; \
@@ -552,7 +561,9 @@ CAM_PARA_SUBSYS_DEFINE(sensor_para, sensor, esp_cam_sensor_query_para_desc, esp_
                        esp_cam_sensor_set_para_value, 0, SENSOR_PARA_LOOKUP_TABLE)
 
 #define SENSOR_IOCTL_LOOKUP_TABLE \
-    CAM_CTRL_MAP(ESP_CAM_SENSOR_IOC_S_TEST_PATTERN, V4L2_CID_TEST_PATTERN, "Test Pattern")
+    CAM_CTRL_MAP(ESP_CAM_SENSOR_IOC_S_TEST_PATTERN, V4L2_CID_TEST_PATTERN, "Test Pattern") \
+    CAM_CTRL_MAP(ESP_CAM_SENSOR_IOC_S_REG, V4L2_CID_CAM_SENSOR_S_REG, "Sensor Register Write") \
+    CAM_CTRL_MAP(ESP_CAM_SENSOR_IOC_G_REG, V4L2_CID_CAM_SENSOR_G_REG, "Sensor Register Read")
 
 CAM_SENSOR_IOCTL_SUBSYS_DEFINE(SENSOR_IOCTL_LOOKUP_TABLE)
 

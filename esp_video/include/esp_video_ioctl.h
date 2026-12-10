@@ -59,6 +59,15 @@ struct v4l2_sensor_format_enum {
     esp_cam_sensor_format_t format;     /*!< Sensor format filled by driver */
 };
 
+/*
+ * Private user-class control IDs for raw camera-sensor register access.
+ * The ext-control payload is U8-typed: sizeof(esp_cam_sensor_reg_val_t)
+ * bytes (register address and value), routed to the sensor driver's
+ * ESP_CAM_SENSOR_IOC_S_REG / G_REG ioctls.
+ */
+#define V4L2_CID_CAM_SENSOR_S_REG   (V4L2_CID_USER_BASE + 0x1000)
+#define V4L2_CID_CAM_SENSOR_G_REG   (V4L2_CID_USER_BASE + 0x1001)
+
 #define VIDIOC_S_SENSOR_FMT _IOWR('V',  BASE_VIDIOC_PRIVATE + 1, esp_cam_sensor_format_t)
 #define VIDIOC_G_SENSOR_FMT _IOWR('V',  BASE_VIDIOC_PRIVATE + 2, esp_cam_sensor_format_t)
 
