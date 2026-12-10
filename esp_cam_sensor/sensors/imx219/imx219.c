@@ -53,7 +53,7 @@ struct imx219_cam {
 static const char *TAG = "imx219";
 
 /* Compile-time guard: the Kconfig default index must exist in the table. */
-#if CONFIG_CAMERA_IMX219_MIPI_IF_FORMAT_INDEX_DEFAULT >= 4
+#if CONFIG_CAMERA_IMX219_MIPI_IF_FORMAT_INDEX_DEFAULT >= 5
 #error "CAMERA_IMX219_MIPI_IF_FORMAT_INDEX_DEFAULT is out of range - see imx219_format_info[]"
 #endif
 
@@ -76,6 +76,10 @@ static const uint8_t imx219_gain_reg_map[] = {
  *   2: 1632x1232 30fps - the binned mode with 8 columns trimmed so the
  *      width is a whole number of 16-pixel H.264 macroblocks
  *   3: 3280x2464 15fps - full 8MP readout
+ *   4: 1632x1232 15fps - the binned macroblock-safe mode with VTS 3526,
+ *      the low-light mode: the exposure ceiling doubles to ~66 ms at
+ *      the cost of the frame rate. Same register table as index 2 -
+ *      only the VTS (from isp_info) differs.
  * Modes 1-3 are register-identical to the reference implementation
  * (mushBrainDave/esp32-p4-imx-camera). All crop windows start on even
  * coordinates, so every mode is RGGB at default orientation.
@@ -85,6 +89,7 @@ enum {
     IMX219_FMT_1640x1232_RAW10_30FPS,
     IMX219_FMT_1632x1232_RAW10_30FPS,
     IMX219_FMT_3280x2464_RAW10_15FPS,
+    IMX219_FMT_1632x1232_RAW10_15FPS,
 };
 
 #define IMX219_EXP_DEFAULT  0x0640
@@ -134,6 +139,18 @@ static const esp_cam_sensor_isp_info_t imx219_isp_info[] = {
         }
     },
     [IMX219_FMT_3280x2464_RAW10_15FPS] = {
+        .isp_v1_info = {
+            .version = SENSOR_ISP_INFO_VERSION_DEFAULT,
+            .pclk = IMX219_PIXEL_RATE,
+            .vts = IMX219_VTS_15FPS,
+            .hts = IMX219_HTS,
+            .tline_ns = IMX219_TLINE_NS,
+            .exp_def = IMX219_EXP_DEFAULT,
+            .gain_def = IMX219_GAIN_DEFAULT,
+            .bayer_type = ESP_CAM_SENSOR_BAYER_RGGB,
+        }
+    },
+    [IMX219_FMT_1632x1232_RAW10_15FPS] = {
         .isp_v1_info = {
             .version = SENSOR_ISP_INFO_VERSION_DEFAULT,
             .pclk = IMX219_PIXEL_RATE,
@@ -213,6 +230,26 @@ static const esp_cam_sensor_format_t imx219_format_info[] = {
         .regs_size = ARRAY_SIZE(imx219_mode_3280x2464_regs),
         .fps = 15,
         .isp_info = &imx219_isp_info[IMX219_FMT_3280x2464_RAW10_15FPS],
+        .mipi_info = {
+            .mipi_clk = IMX219_MIPI_BIT_RATE_HZ,
+            .lane_num = 2,
+            .line_sync_en = false,
+        },
+        .reserved = NULL,
+    },
+    [IMX219_FMT_1632x1232_RAW10_15FPS] = {
+        /* Same register table as the 30fps variant: the frame length comes
+         * from the isp_info, so only the VTS differs (3526 vs 1763). */
+        .name = "MIPI_2lane_24Minput_RAW10_1632x1232_15fps",
+        .format = ESP_CAM_SENSOR_PIXFORMAT_RAW10,
+        .port = ESP_CAM_SENSOR_MIPI_CSI,
+        .xclk = 24000000,
+        .width = 1632,
+        .height = 1232,
+        .regs = imx219_mode_1632x1232_regs,
+        .regs_size = ARRAY_SIZE(imx219_mode_1632x1232_regs),
+        .fps = 15,
+        .isp_info = &imx219_isp_info[IMX219_FMT_1632x1232_RAW10_15FPS],
         .mipi_info = {
             .mipi_clk = IMX219_MIPI_BIT_RATE_HZ,
             .lane_num = 2,
