@@ -65,10 +65,12 @@ extern "C" {
 #define IMX219_TLINE_NS_FROM(hts, pixel_rate_hz) \
     ((uint32_t)((((uint64_t)(hts)) * 1000000000ULL + ((uint64_t)(pixel_rate_hz)) / 2) / ((uint64_t)(pixel_rate_hz))))
 
-/* Frame length in lines for a target frame rate, rounded to nearest:
+/* Frame length in lines for a target frame rate, rounded DOWN so the
+ * actual rate is never below nominal (the Sony/Linux convention: the 8MP
+ * mode's ideal value is 3526.68 lines and the register value is 3526):
  * VTS = pixel_rate / (HTS * fps) */
 #define IMX219_VTS_FOR_FPS(hts, pixel_rate_hz, fps) \
-    ((uint32_t)((((uint64_t)(pixel_rate_hz)) + ((uint64_t)(hts)) * (fps) / 2) / (((uint64_t)(hts)) * (fps))))
+    ((uint32_t)(((uint64_t)(pixel_rate_hz)) / (((uint64_t)(hts)) * (fps))))
 
 /* Concrete values for the 2-lane 24 MHz RAW10 configuration */
 #define IMX219_MIPI_BIT_RATE_HZ  IMX219_PLL_BIT_RATE_HZ(IMX219_INCLK_HZ, IMX219_PREPLLCK_OP_DIV, IMX219_PLL_OP_MPY)
