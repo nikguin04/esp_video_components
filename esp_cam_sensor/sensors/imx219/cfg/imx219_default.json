@@ -1,5 +1,6 @@
 {
     "version": 1,
+    "description": "default",
     "IMX219":
     {
         "ian":
@@ -23,15 +24,13 @@
         {
             "model": 0,
             "min_counted": 1000,
-            "min_red_gain_step": 0.5,
-            "min_blue_gain_step": 0.5,
-            "red_gain_scale": 1.0,
-            "blue_gain_scale": 1.0,
+            "min_red_gain_step": 0.01,
+            "min_blue_gain_step": 0.01,
             "range":
             {
-                "green": { "max": 220, "min": 180 },
-                "rg":    { "max": 1.2,  "min": 0.3 },
-                "bg":    { "max": 1.2,  "min": 0.3 }
+                "green": { "max": 204, "min": 40 },
+                "rg":    { "max": 2.0,  "min": 0.2 },
+                "bg":    { "max": 2.0,  "min": 0.2 }
             },
             "green_luma_env": "ae.luma.avg",
             "green_luma_init": 200,
