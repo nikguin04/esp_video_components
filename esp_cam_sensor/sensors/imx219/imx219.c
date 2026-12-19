@@ -53,7 +53,7 @@ struct imx219_cam {
 static const char *TAG = "imx219";
 
 /* Compile-time guard: the Kconfig default index must exist in the table. */
-#if CONFIG_CAMERA_IMX219_MIPI_IF_FORMAT_INDEX_DEFAULT >= 11
+#if CONFIG_CAMERA_IMX219_MIPI_IF_FORMAT_INDEX_DEFAULT >= 10
 #error "CAMERA_IMX219_MIPI_IF_FORMAT_INDEX_DEFAULT is out of range - see imx219_format_info[]"
 #endif
 
@@ -81,11 +81,19 @@ static const uint8_t imx219_gain_reg_map[] = {
  *      the cost of the frame rate. Same register table as index 2 -
  *      only the VTS (from isp_info) differs.
  *   5: 1280x720 30fps - 2x2 binned 16:9 center window (the simple mode)
- *   6-10: the RAW8 twins of modes 5, 0, 1, 2 and 3. Same register
+ *   6-9: the RAW8 twins of modes 5, 0, 2 and 3. Same register
  *      tables - set_format programs the CSI data format 0x0808 and
  *      OPPXCK_DIV 8, and the sensor compresses 10 bits to the top 8
  *      on the wire. Readout timing is unchanged, so the RAW8 entries
  *      share their RAW10 twin's isp_info.
+ * There is NO RAW8 twin of the 1640x1232 mode. Measured on ESP32-P4:
+ *      RAW8 captures garble at width 1640 (rows horizontally shifted,
+ *      the CSI eventually stalls) while RAW8 works at 1280/1632/1920
+ *      and RAW10 works at 1640 - the P4 ISP input path rejects that
+ *      line geometry somehow, and the full-FOV binned width is fixed
+ *      at 1640 by the 3280-wide array, so no register change can
+ *      align it. The 1632 RAW8 twin (8 columns trimmed) is the
+ *      closest working full-FOV RAW8 mode.
  * Modes 1-3 are register-identical to the reference implementation
  * (mushBrainDave/esp32-p4-imx-camera). All crop windows start on even
  * coordinates, so every mode is RGGB at default orientation.
@@ -99,7 +107,6 @@ enum {
     IMX219_FMT_1280x720_RAW10_30FPS,
     IMX219_FMT_1280x720_RAW8_30FPS,
     IMX219_FMT_1920x1080_RAW8_30FPS,
-    IMX219_FMT_1640x1232_RAW8_30FPS,
     IMX219_FMT_1632x1232_RAW8_30FPS,
     IMX219_FMT_3280x2464_RAW8_15FPS,
 };
@@ -343,24 +350,12 @@ static const esp_cam_sensor_format_t imx219_format_info[] = {
         },
         .reserved = NULL,
     },
-    [IMX219_FMT_1640x1232_RAW8_30FPS] = {
-        .name = "MIPI_2lane_24Minput_RAW8_1640x1232_30fps",
-        .format = ESP_CAM_SENSOR_PIXFORMAT_RAW8,
-        .port = ESP_CAM_SENSOR_MIPI_CSI,
-        .xclk = 24000000,
-        .width = 1640,
-        .height = 1232,
-        .regs = imx219_mode_1640x1232_regs,
-        .regs_size = ARRAY_SIZE(imx219_mode_1640x1232_regs),
-        .fps = 30,
-        .isp_info = &imx219_isp_info[IMX219_FMT_1640x1232_RAW10_30FPS],
-        .mipi_info = {
-            .mipi_clk = IMX219_MIPI_BIT_RATE_HZ,
-            .lane_num = 2,
-            .line_sync_en = false,
-        },
-        .reserved = NULL,
-    },
+    /*
+     * No RAW8 twin for the 1640x1232 mode - see the mode list comment
+     * above: measured on ESP32-P4, RAW8 garbles at width 1640 and the
+     * full-FOV binned width cannot be changed. The 1632 RAW8 twin is
+     * the closest working full-FOV RAW8 mode.
+     */
     [IMX219_FMT_1632x1232_RAW8_30FPS] = {
         .name = "MIPI_2lane_24Minput_RAW8_1632x1232_30fps",
         .format = ESP_CAM_SENSOR_PIXFORMAT_RAW8,

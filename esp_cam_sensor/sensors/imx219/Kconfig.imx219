@@ -25,10 +25,14 @@ if CAMERA_IMX219
             when the sensor is detected and initialized, and can be changed later when the
             sensor is in stream off state.
 
-            Every resolution is available in both bit depths. RAW8 is the datasheet
-            "10b-8b compress": the 10-bit readout is kept and only the top 8 bits
-            go on the wire, so just the 2 least significant bits are dropped (RAW8
-            black level is 16 instead of 64).
+            Every resolution is available in both bit depths except
+            1640x1232, which has no RAW8 variant: measured on ESP32-P4,
+            RAW8 captures garble at width 1640 (the full-FOV binned
+            width is fixed by the array and cannot be aligned). Use the
+            RAW8 1632x1232 mode for full-FOV 8-bit stills. RAW8 is the
+            datasheet "10b-8b compress": the 10-bit readout is kept and
+            only the top 8 bits go on the wire (RAW8 black level is 16
+            instead of 64).
 
         config CAMERA_IMX219_MIPI_RAW10_1280X720_30FPS
             bool "RAW10 1280x720 30fps, MIPI 2-lane, 24M input"
@@ -67,11 +71,6 @@ if CAMERA_IMX219
                 RAW10 color format at 1640x1232 resolution with 30fps framerate.
                 2x2 binned readout with the full field of view.
 
-        config CAMERA_IMX219_MIPI_RAW8_1640X1232_30FPS
-            bool "RAW8 1640x1232 30fps, MIPI 2-lane, 24M input"
-            help
-                The 2x2 binned full-FOV mode with 8-bit output.
-
         config CAMERA_IMX219_MIPI_RAW10_1632X1232_30FPS
             bool "RAW10 1632x1232 30fps, MIPI 2-lane, 24M input"
             help
@@ -89,17 +88,19 @@ if CAMERA_IMX219
             bool "RAW10 3280x2464 15fps, MIPI 2-lane, 24M input"
             help
                 RAW10 color format at the full 3280x2464 (8MP) resolution with
-                15fps framerate. Warning: one RGB565 frame is 16.1 MB, so boards
-                with 32 MB of PSRAM cannot hold two capture buffers at this size,
-                and the ESP32-P4 CSI datapath has an observed width ceiling
-                between 1920 and 2048 pixels. Register-correct, but verify the
-                board can actually carry it before relying on this mode.
+                15fps framerate. Register-correct, but the ESP32-P4 can never
+                produce frames in this mode: the P4 ISP hard-caps its input at
+                1920x1080 (datasheet), and every CSI capture goes through the
+                ISP. On P4 a switch to this mode must be refused at runtime;
+                boards with 32 MB of PSRAM could not buffer it anyway (one
+                RGB565 frame is 16.1 MB). The mode exists for silicon without
+                the ISP input cap.
 
         config CAMERA_IMX219_MIPI_RAW8_3280X2464_15FPS
             bool "RAW8 3280x2464 15fps, MIPI 2-lane, 24M input"
             help
                 The full 8MP readout with 8-bit output; carries the same
-                PSRAM and width-ceiling warning as the RAW10 8MP mode.
+                P4 ISP input cap (1920x1080, see the RAW10 8MP option).
     endchoice # CAMERA_IMX219_MIPI_DEFAULT_FMT
 
     config CAMERA_IMX219_MIPI_IF_FORMAT_INDEX_DEFAULT
@@ -111,9 +112,8 @@ if CAMERA_IMX219
         default 5 if CAMERA_IMX219_MIPI_RAW10_1280X720_30FPS
         default 6 if CAMERA_IMX219_MIPI_RAW8_1280X720_30FPS
         default 7 if CAMERA_IMX219_MIPI_RAW8_1920X1080_30FPS
-        default 8 if CAMERA_IMX219_MIPI_RAW8_1640X1232_30FPS
-        default 9 if CAMERA_IMX219_MIPI_RAW8_1632X1232_30FPS
-        default 10 if CAMERA_IMX219_MIPI_RAW8_3280X2464_15FPS
+        default 8 if CAMERA_IMX219_MIPI_RAW8_1632X1232_30FPS
+        default 9 if CAMERA_IMX219_MIPI_RAW8_3280X2464_15FPS
         help
             Sets the default configuration for the MIPI CSI interface.
             Use query_support_formats() API to get more format options.
