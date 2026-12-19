@@ -70,8 +70,9 @@ extern "C" {
     ((uint32_t)((((uint64_t)(hts)) * 1000000000ULL + ((uint64_t)(pixel_rate_hz)) / 2) / ((uint64_t)(pixel_rate_hz))))
 
 /* Frame length in lines for a target frame rate, rounded DOWN so the
- * actual rate is never below nominal (the Sony/Linux convention: the 8MP
- * mode's ideal value is 3526.68 lines and the register value is 3526):
+ * actual rate is never below nominal (the Sony/Linux convention: the
+ * 15 fps frame length's ideal value is 3526.68 lines and the register
+ * value is 3526):
  * VTS = pixel_rate / (HTS * fps) */
 #define IMX219_VTS_FOR_FPS(hts, pixel_rate_hz, fps) \
     ((uint32_t)(((uint64_t)(pixel_rate_hz)) / (((uint64_t)(hts)) * (fps))))
@@ -81,8 +82,8 @@ extern "C" {
 #define IMX219_PIXEL_RATE       IMX219_PIXEL_RATE_HZ(IMX219_MIPI_BIT_RATE_HZ, IMX219_LANE_NUM_2LANE, IMX219_BITS_PER_PIXEL)
 #define IMX219_TLINE_NS         IMX219_TLINE_NS_FROM(IMX219_HTS, IMX219_PIXEL_RATE)
 #define IMX219_VTS_30FPS        IMX219_VTS_FOR_FPS(IMX219_HTS, IMX219_PIXEL_RATE, IMX219_FPS_1080P)
-#define IMX219_FPS_8MP          15
-#define IMX219_VTS_15FPS        IMX219_VTS_FOR_FPS(IMX219_HTS, IMX219_PIXEL_RATE, IMX219_FPS_8MP)
+#define IMX219_FPS_15           15
+#define IMX219_VTS_15FPS        IMX219_VTS_FOR_FPS(IMX219_HTS, IMX219_PIXEL_RATE, IMX219_FPS_15)
 #define IMX219_EXCK_FREQ        IMX219_EXCK_FREQ_VAL(IMX219_INCLK_HZ)
 
 _Static_assert(IMX219_MIPI_BIT_RATE_HZ == 912000000, "OP PLL math must give 912 Mbps per lane");
@@ -160,7 +161,7 @@ static const imx219_reginfo_t imx219_input_24M_MIPI_2lane_raw10_1920x1080_30fps[
 /*
  * Modes ported from the reference implementation
  * (mushBrainDave/esp32-p4-imx-camera), register-for-register: the full
- * field of view at half resolution and the full 8MP readout. Each table is
+ * field of view at half resolution. Each table is
  * standalone - set_format writes one array per format - so the access codes,
  * PLL, EXCK and tuning registers repeat the 1080p table; only the window
  * (0x0164-0x016b), output size (0x016c-0x016f), binning (0x0174/0x0175) and
@@ -299,73 +300,9 @@ static const imx219_reginfo_t imx219_mode_1632x1232_regs[] = {
 	{IMX219_REG_END, 0x00},
 };
 
-/*
- * Full resolution, 3280x2464 RAW10 @ 15fps. VTS 3526 (0x0dc6) from the
- * isp_info. NOTE: see the driver README - on ESP32-P4 the CSI datapath has
- * an observed width ceiling between 1920 and 2048 pixels (columns beyond it
- * may duplicate), and one RGB565 frame is 16.1 MB, so boards with 32 MB of
- * PSRAM cannot hold two capture buffers at this size. The mode is correct
- * at the sensor level; whether the board can carry it is a separate matter.
- */
-static const imx219_reginfo_t imx219_mode_3280x2464_regs[] = {
-	{0x0100, 0x00},
-	{0x30eb, 0x05},
-	{0x30eb, 0x0c},
-	{0x300a, 0xff},
-	{0x300b, 0xff},
-	{0x30eb, 0x05},
-	{0x30eb, 0x09},
-	{0x0114, 0x01},
-	{0x0128, 0x00},
-	{0x012a, 0x18},
-	{0x012b, 0x00},   /* EXCK_FREQ = 24 MHz * 256 = 0x1800 */
-	{0x0162, 0x0d},
-	{0x0163, 0x78},   /* HTS = 3448 (0x0d78) */
-	{0x0164, 0x00},
-	{0x0165, 0x00},
-	{0x0166, 0x0c},
-	{0x0167, 0xcf},
-	{0x0168, 0x00},
-	{0x0169, 0x00},
-	{0x016a, 0x09},
-	{0x016b, 0x9f},
-	{0x016c, 0x0c},
-	{0x016d, 0xd0},
-	{0x016e, 0x09},
-	{0x016f, 0xa0},
-	{0x0170, 0x01},
-	{0x0171, 0x01},
-	{0x0174, 0x00},   /* no binning */
-	{0x0175, 0x00},
-	{0x0301, 0x05},
-	{0x0303, 0x01},
-	{0x0304, 0x03},
-	{0x0305, 0x03},
-	{0x0306, 0x00},
-	{0x0307, 0x39},   /* PLL_OP_MPY = 114: 24/3*114 = 912 Mbps/lane */
-	{0x030b, 0x01},
-	{0x030c, 0x00},
-	{0x030d, 0x72},
-	{0x0624, 0x0c},
-	{0x0625, 0xd0},
-	{0x0626, 0x09},
-	{0x0627, 0xa0},
-	{0x455e, 0x00},
-	{0x471e, 0x4b},
-	{0x4767, 0x0f},
-	{0x4750, 0x14},
-	{0x4540, 0x00},
-	{0x47b4, 0x14},
-	{0x4713, 0x30},
-	{0x478b, 0x10},
-	{0x478f, 0x10},
-	{0x4793, 0x10},
-	{0x4797, 0x0e},
-	{0x479b, 0x0e},
-	{0x0162, 0x0d},
-	{0x0163, 0x78},   /* HTS = 3448 (0x0d78) */
-	{IMX219_REG_END, 0x00},
-};
+/* No 3280x2464 register table: the ESP32-P4 ISP maximum input resolution
+ * is 1920 x 1080 (datasheet section 4.2.1.2), so the full-array readout
+ * can never produce frames - see the mode list comment in imx219.c. */
 
 
 /*
