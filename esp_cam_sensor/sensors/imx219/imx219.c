@@ -53,7 +53,7 @@ struct imx219_cam {
 static const char *TAG = "imx219";
 
 /* Compile-time guard: the Kconfig default index must exist in the table. */
-#if CONFIG_CAMERA_IMX219_MIPI_IF_FORMAT_INDEX_DEFAULT >= 5
+#if CONFIG_CAMERA_IMX219_MIPI_IF_FORMAT_INDEX_DEFAULT >= 11
 #error "CAMERA_IMX219_MIPI_IF_FORMAT_INDEX_DEFAULT is out of range - see imx219_format_info[]"
 #endif
 
@@ -80,6 +80,12 @@ static const uint8_t imx219_gain_reg_map[] = {
  *      the low-light mode: the exposure ceiling doubles to ~66 ms at
  *      the cost of the frame rate. Same register table as index 2 -
  *      only the VTS (from isp_info) differs.
+ *   5: 1280x720 30fps - 2x2 binned 16:9 center window (the simple mode)
+ *   6-10: the RAW8 twins of modes 5, 0, 1, 2 and 3. Same register
+ *      tables - set_format programs the CSI data format 0x0808 and
+ *      OPPXCK_DIV 8, and the sensor compresses 10 bits to the top 8
+ *      on the wire. Readout timing is unchanged, so the RAW8 entries
+ *      share their RAW10 twin's isp_info.
  * Modes 1-3 are register-identical to the reference implementation
  * (mushBrainDave/esp32-p4-imx-camera). All crop windows start on even
  * coordinates, so every mode is RGGB at default orientation.
@@ -90,6 +96,12 @@ enum {
     IMX219_FMT_1632x1232_RAW10_30FPS,
     IMX219_FMT_3280x2464_RAW10_15FPS,
     IMX219_FMT_1632x1232_RAW10_15FPS,
+    IMX219_FMT_1280x720_RAW10_30FPS,
+    IMX219_FMT_1280x720_RAW8_30FPS,
+    IMX219_FMT_1920x1080_RAW8_30FPS,
+    IMX219_FMT_1640x1232_RAW8_30FPS,
+    IMX219_FMT_1632x1232_RAW8_30FPS,
+    IMX219_FMT_3280x2464_RAW8_15FPS,
 };
 
 #define IMX219_EXP_DEFAULT  0x0640
@@ -155,6 +167,18 @@ static const esp_cam_sensor_isp_info_t imx219_isp_info[] = {
             .version = SENSOR_ISP_INFO_VERSION_DEFAULT,
             .pclk = IMX219_PIXEL_RATE,
             .vts = IMX219_VTS_15FPS,
+            .hts = IMX219_HTS,
+            .tline_ns = IMX219_TLINE_NS,
+            .exp_def = IMX219_EXP_DEFAULT,
+            .gain_def = IMX219_GAIN_DEFAULT,
+            .bayer_type = ESP_CAM_SENSOR_BAYER_RGGB,
+        }
+    },
+    [IMX219_FMT_1280x720_RAW10_30FPS] = {
+        .isp_v1_info = {
+            .version = SENSOR_ISP_INFO_VERSION_DEFAULT,
+            .pclk = IMX219_PIXEL_RATE,
+            .vts = IMX219_VTS_30FPS,
             .hts = IMX219_HTS,
             .tline_ns = IMX219_TLINE_NS,
             .exp_def = IMX219_EXP_DEFAULT,
@@ -250,6 +274,122 @@ static const esp_cam_sensor_format_t imx219_format_info[] = {
         .regs_size = ARRAY_SIZE(imx219_mode_1632x1232_regs),
         .fps = 15,
         .isp_info = &imx219_isp_info[IMX219_FMT_1632x1232_RAW10_15FPS],
+        .mipi_info = {
+            .mipi_clk = IMX219_MIPI_BIT_RATE_HZ,
+            .lane_num = 2,
+            .line_sync_en = false,
+        },
+        .reserved = NULL,
+    },
+    [IMX219_FMT_1280x720_RAW10_30FPS] = {
+        .name = "MIPI_2lane_24Minput_RAW10_1280x720_30fps",
+        .format = ESP_CAM_SENSOR_PIXFORMAT_RAW10,
+        .port = ESP_CAM_SENSOR_MIPI_CSI,
+        .xclk = 24000000,
+        .width = 1280,
+        .height = 720,
+        .regs = imx219_mode_1280x720_regs,
+        .regs_size = ARRAY_SIZE(imx219_mode_1280x720_regs),
+        .fps = 30,
+        .isp_info = &imx219_isp_info[IMX219_FMT_1280x720_RAW10_30FPS],
+        .mipi_info = {
+            .mipi_clk = IMX219_MIPI_BIT_RATE_HZ,
+            .lane_num = 2,
+            .line_sync_en = false,
+        },
+        .reserved = NULL,
+    },
+    /*
+     * The RAW8 twins: same register tables as their RAW10 counterparts -
+     * set_format programs the CSI data format 0x0808 and OPPXCK_DIV 8
+     * from the .format field, and the sensor compresses 10 bits to the
+     * top 8 on the wire. The readout (PLL1) domain is untouched, so the
+     * line/frame timing and the exposure math are identical and each
+     * twin reuses its RAW10 counterpart's isp_info.
+     */
+    [IMX219_FMT_1280x720_RAW8_30FPS] = {
+        .name = "MIPI_2lane_24Minput_RAW8_1280x720_30fps",
+        .format = ESP_CAM_SENSOR_PIXFORMAT_RAW8,
+        .port = ESP_CAM_SENSOR_MIPI_CSI,
+        .xclk = 24000000,
+        .width = 1280,
+        .height = 720,
+        .regs = imx219_mode_1280x720_regs,
+        .regs_size = ARRAY_SIZE(imx219_mode_1280x720_regs),
+        .fps = 30,
+        .isp_info = &imx219_isp_info[IMX219_FMT_1280x720_RAW10_30FPS],
+        .mipi_info = {
+            .mipi_clk = IMX219_MIPI_BIT_RATE_HZ,
+            .lane_num = 2,
+            .line_sync_en = false,
+        },
+        .reserved = NULL,
+    },
+    [IMX219_FMT_1920x1080_RAW8_30FPS] = {
+        .name = "MIPI_2lane_24Minput_RAW8_1920x1080_30fps",
+        .format = ESP_CAM_SENSOR_PIXFORMAT_RAW8,
+        .port = ESP_CAM_SENSOR_MIPI_CSI,
+        .xclk = 24000000,
+        .width = 1920,
+        .height = 1080,
+        .regs = imx219_input_24M_MIPI_2lane_raw10_1920x1080_30fps,
+        .regs_size = ARRAY_SIZE(imx219_input_24M_MIPI_2lane_raw10_1920x1080_30fps),
+        .fps = 30,
+        .isp_info = &imx219_isp_info[IMX219_FMT_1920x1080_RAW10_30FPS],
+        .mipi_info = {
+            .mipi_clk = IMX219_MIPI_BIT_RATE_HZ,
+            .lane_num = 2,
+            .line_sync_en = false,
+        },
+        .reserved = NULL,
+    },
+    [IMX219_FMT_1640x1232_RAW8_30FPS] = {
+        .name = "MIPI_2lane_24Minput_RAW8_1640x1232_30fps",
+        .format = ESP_CAM_SENSOR_PIXFORMAT_RAW8,
+        .port = ESP_CAM_SENSOR_MIPI_CSI,
+        .xclk = 24000000,
+        .width = 1640,
+        .height = 1232,
+        .regs = imx219_mode_1640x1232_regs,
+        .regs_size = ARRAY_SIZE(imx219_mode_1640x1232_regs),
+        .fps = 30,
+        .isp_info = &imx219_isp_info[IMX219_FMT_1640x1232_RAW10_30FPS],
+        .mipi_info = {
+            .mipi_clk = IMX219_MIPI_BIT_RATE_HZ,
+            .lane_num = 2,
+            .line_sync_en = false,
+        },
+        .reserved = NULL,
+    },
+    [IMX219_FMT_1632x1232_RAW8_30FPS] = {
+        .name = "MIPI_2lane_24Minput_RAW8_1632x1232_30fps",
+        .format = ESP_CAM_SENSOR_PIXFORMAT_RAW8,
+        .port = ESP_CAM_SENSOR_MIPI_CSI,
+        .xclk = 24000000,
+        .width = 1632,
+        .height = 1232,
+        .regs = imx219_mode_1632x1232_regs,
+        .regs_size = ARRAY_SIZE(imx219_mode_1632x1232_regs),
+        .fps = 30,
+        .isp_info = &imx219_isp_info[IMX219_FMT_1632x1232_RAW10_30FPS],
+        .mipi_info = {
+            .mipi_clk = IMX219_MIPI_BIT_RATE_HZ,
+            .lane_num = 2,
+            .line_sync_en = false,
+        },
+        .reserved = NULL,
+    },
+    [IMX219_FMT_3280x2464_RAW8_15FPS] = {
+        .name = "MIPI_2lane_24Minput_RAW8_3280x2464_15fps",
+        .format = ESP_CAM_SENSOR_PIXFORMAT_RAW8,
+        .port = ESP_CAM_SENSOR_MIPI_CSI,
+        .xclk = 24000000,
+        .width = 3280,
+        .height = 2464,
+        .regs = imx219_mode_3280x2464_regs,
+        .regs_size = ARRAY_SIZE(imx219_mode_3280x2464_regs),
+        .fps = 15,
+        .isp_info = &imx219_isp_info[IMX219_FMT_3280x2464_RAW10_15FPS],
         .mipi_info = {
             .mipi_clk = IMX219_MIPI_BIT_RATE_HZ,
             .lane_num = 2,

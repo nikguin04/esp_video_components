@@ -25,17 +25,52 @@ if CAMERA_IMX219
             when the sensor is detected and initialized, and can be changed later when the
             sensor is in stream off state.
 
+            Every resolution is available in both bit depths. RAW8 is the datasheet
+            "10b-8b compress": the 10-bit readout is kept and only the top 8 bits
+            go on the wire, so just the 2 least significant bits are dropped (RAW8
+            black level is 16 instead of 64).
+
+        config CAMERA_IMX219_MIPI_RAW10_1280X720_30FPS
+            bool "RAW10 1280x720 30fps, MIPI 2-lane, 24M input"
+            help
+                2x2-binned 16:9 mode: a centered 2560x1440 window is averaged
+                down to 1280x720, so each pixel is 4 sensor pixels - detail
+                finer than a 2x2 block is lost (traded for sensitivity), and
+                the window discards the array border (~22% width, ~42% height,
+                FOV loss vs the 1640x1232 full-FOV mode).
+
+        config CAMERA_IMX219_MIPI_RAW8_1280X720_30FPS
+            bool "RAW8 1280x720 30fps, MIPI 2-lane, 24M input"
+            help
+                The 1280x720 binned mode with 8-bit output; same readout and
+                binning trade-offs as the RAW10 720p option above.
+
         config CAMERA_IMX219_MIPI_RAW10_1920X1080_30FPS
             bool "RAW10 1920x1080 30fps, MIPI 2-lane, 24M input"
             help
-                RAW10 color format at 1920x1080 resolution (FHD) with 30fps framerate.
-                Requires MIPI CSI-2 2-lane interface with 24MHz input clock.
+                Not binned: a centered 1920x1080 window is read 1:1, so the
+                pixels inside the window keep full sensor detail. What is lost
+                is field of view - only ~59% of the width and ~44% of the
+                height of the array is read; the border outside the window is
+                discarded. Requires MIPI CSI-2 2-lane interface with 24MHz
+                input clock.
+
+        config CAMERA_IMX219_MIPI_RAW8_1920X1080_30FPS
+            bool "RAW8 1920x1080 30fps, MIPI 2-lane, 24M input"
+            help
+                The unbinned 1920x1080 window with 8-bit output; same
+                cropping trade-offs as the RAW10 option above.
 
         config CAMERA_IMX219_MIPI_RAW10_1640X1232_30FPS
             bool "RAW10 1640x1232 30fps, MIPI 2-lane, 24M input"
             help
                 RAW10 color format at 1640x1232 resolution with 30fps framerate.
                 2x2 binned readout with the full field of view.
+
+        config CAMERA_IMX219_MIPI_RAW8_1640X1232_30FPS
+            bool "RAW8 1640x1232 30fps, MIPI 2-lane, 24M input"
+            help
+                The 2x2 binned full-FOV mode with 8-bit output.
 
         config CAMERA_IMX219_MIPI_RAW10_1632X1232_30FPS
             bool "RAW10 1632x1232 30fps, MIPI 2-lane, 24M input"
@@ -44,6 +79,11 @@ if CAMERA_IMX219
                 The binned full-FOV mode with 8 columns trimmed so the width is
                 a whole number of 16-pixel H.264 macroblocks - the mode to use
                 when recording H.264 video.
+
+        config CAMERA_IMX219_MIPI_RAW8_1632X1232_30FPS
+            bool "RAW8 1632x1232 30fps, MIPI 2-lane, 24M input"
+            help
+                The macroblock-aligned binned mode with 8-bit output.
 
         config CAMERA_IMX219_MIPI_RAW10_3280X2464_15FPS
             bool "RAW10 3280x2464 15fps, MIPI 2-lane, 24M input"
@@ -54,6 +94,12 @@ if CAMERA_IMX219
                 and the ESP32-P4 CSI datapath has an observed width ceiling
                 between 1920 and 2048 pixels. Register-correct, but verify the
                 board can actually carry it before relying on this mode.
+
+        config CAMERA_IMX219_MIPI_RAW8_3280X2464_15FPS
+            bool "RAW8 3280x2464 15fps, MIPI 2-lane, 24M input"
+            help
+                The full 8MP readout with 8-bit output; carries the same
+                PSRAM and width-ceiling warning as the RAW10 8MP mode.
     endchoice # CAMERA_IMX219_MIPI_DEFAULT_FMT
 
     config CAMERA_IMX219_MIPI_IF_FORMAT_INDEX_DEFAULT
@@ -62,6 +108,12 @@ if CAMERA_IMX219
         default 1 if CAMERA_IMX219_MIPI_RAW10_1640X1232_30FPS
         default 2 if CAMERA_IMX219_MIPI_RAW10_1632X1232_30FPS
         default 3 if CAMERA_IMX219_MIPI_RAW10_3280X2464_15FPS
+        default 5 if CAMERA_IMX219_MIPI_RAW10_1280X720_30FPS
+        default 6 if CAMERA_IMX219_MIPI_RAW8_1280X720_30FPS
+        default 7 if CAMERA_IMX219_MIPI_RAW8_1920X1080_30FPS
+        default 8 if CAMERA_IMX219_MIPI_RAW8_1640X1232_30FPS
+        default 9 if CAMERA_IMX219_MIPI_RAW8_1632X1232_30FPS
+        default 10 if CAMERA_IMX219_MIPI_RAW8_3280X2464_15FPS
         help
             Sets the default configuration for the MIPI CSI interface.
             Use query_support_formats() API to get more format options.
