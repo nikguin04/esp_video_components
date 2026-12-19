@@ -13,6 +13,16 @@ This is the repository for a some video related components, which aims to be upl
 - esp_video
 - esp_ipa
 
+## What this fork adds (temporary)
+
+On top of upstream this repository carries an IMX219 MIPI-CSI sensor driver in `esp_cam_sensor`, kept on the `imx219` branch so it can be merged upstream as-is. Remove this section once it lands.
+
+- RAW10 modes at 1920x1080, 1640x1232, 1632x1232 (plus a 15 fps low-light variant) and 1280x720, with RAW8 variants that send the top 8 bits of the 10-bit readout
+- Kconfig: default output format selection, `CAMERA_IMX219_CFA_BGGR` for clone modules with a BGGR filter array, and a default IPA JSON configuration
+- Register programming aligned with the Linux kernel driver, with the timing constants derived from the clock tree
+
+No 3280x2464 mode is offered: per the ESP32-P4 datasheet, section 4.2.1.2 "Image Signal Processor (ISP)", the ISP maximum resolution is 1920 x 1080. There is also no RAW8 1640x1232 mode (RAW8 garbles at that width).
+
 ## License
 
 | Component | License |
