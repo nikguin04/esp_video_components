@@ -41,6 +41,10 @@ extern "C" {
  * The _Static_asserts at the bottom prove at compile time that these
  * macros reproduce exactly the register values written in the tables
  * below - change one side without the other and the build breaks.
+ *
+ * The RAW8 formats keep this timing: the 10b-8b compression happens on
+ * the MIPI side (set_format patches OPPXCK_DIV), the PLL1 readout domain
+ * that the line/frame timing derives from is unchanged.
  */
 #define IMX219_INCLK_HZ        24000000  /* regs 0x012a/0x012b store this * 256 */
 #define IMX219_PREPLLCK_OP_DIV  3         /* reg 0x0305 */
@@ -346,6 +350,78 @@ static const imx219_reginfo_t imx219_mode_3280x2464_regs[] = {
 	{0x0625, 0xd0},
 	{0x0626, 0x09},
 	{0x0627, 0xa0},
+	{0x455e, 0x00},
+	{0x471e, 0x4b},
+	{0x4767, 0x0f},
+	{0x4750, 0x14},
+	{0x4540, 0x00},
+	{0x47b4, 0x14},
+	{0x4713, 0x30},
+	{0x478b, 0x10},
+	{0x478f, 0x10},
+	{0x4793, 0x10},
+	{0x4797, 0x0e},
+	{0x479b, 0x0e},
+	{0x0162, 0x0d},
+	{0x0163, 0x78},   /* HTS = 3448 (0x0d78) */
+	{IMX219_REG_END, 0x00},
+};
+
+
+/*
+ * 1280x720 @ 30fps, the simple 16:9 mode. A centered 2560x1440 window is
+ * read with 2x2 binning: every output pixel is 4 sensor pixels averaged,
+ * so detail finer than a 2x2 block is lost (traded for sensitivity), and
+ * the window discards the array border - about 22% of the width and 42%
+ * of the height is never read (FOV loss vs the 1640x1232 full-FOV mode).
+ * Window starts (360, 512) are even on both axes so the Bayer phase
+ * stays RGGB. VTS 1763 comes from the isp_info, like the other 30fps
+ * modes. One table serves the RAW10 and the RAW8 output: set_format
+ * patches the CSI data format and OPPXCK divider per format.
+ */
+static const imx219_reginfo_t imx219_mode_1280x720_regs[] = {
+	{0x0100, 0x00},
+	{0x30eb, 0x05},
+	{0x30eb, 0x0c},
+	{0x300a, 0xff},
+	{0x300b, 0xff},
+	{0x30eb, 0x05},
+	{0x30eb, 0x09},
+	{0x0114, 0x01},
+	{0x0128, 0x00},
+	{0x012a, 0x18},
+	{0x012b, 0x00},   /* EXCK_FREQ = 24 MHz * 256 = 0x1800 */
+	{0x0162, 0x0d},
+	{0x0163, 0x78},   /* HTS = 3448 (0x0d78) */
+	{0x0164, 0x01},
+	{0x0165, 0x68},   /* x_start = 360 */
+	{0x0166, 0x0b},
+	{0x0167, 0x67},   /* x_end = 2919: 2560-wide window */
+	{0x0168, 0x02},
+	{0x0169, 0x00},   /* y_start = 512 */
+	{0x016a, 0x07},
+	{0x016b, 0x9f},   /* y_end = 1951: 1440-tall window */
+	{0x016c, 0x05},
+	{0x016d, 0x00},   /* output width 1280 */
+	{0x016e, 0x02},
+	{0x016f, 0xd0},   /* output height 720 */
+	{0x0170, 0x01},
+	{0x0171, 0x01},
+	{0x0174, 0x01},   /* 2x2 binning */
+	{0x0175, 0x01},
+	{0x0301, 0x05},
+	{0x0303, 0x01},
+	{0x0304, 0x03},
+	{0x0305, 0x03},
+	{0x0306, 0x00},
+	{0x0307, 0x39},   /* PLL_OP_MPY = 114: 24/3*114 = 912 Mbps/lane */
+	{0x030b, 0x01},
+	{0x030c, 0x00},
+	{0x030d, 0x72},
+	{0x0624, 0x05},
+	{0x0625, 0x00},
+	{0x0626, 0x02},
+	{0x0627, 0xd0},   /* test pattern window 1280x720 */
 	{0x455e, 0x00},
 	{0x471e, 0x4b},
 	{0x4767, 0x0f},
