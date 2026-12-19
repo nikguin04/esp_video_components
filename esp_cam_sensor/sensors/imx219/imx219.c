@@ -306,14 +306,8 @@ static const esp_cam_sensor_format_t imx219_format_info[] = {
         },
         .reserved = NULL,
     },
-    /*
-     * The RAW8 twins: same register tables as their RAW10 counterparts -
-     * set_format programs the CSI data format 0x0808 and OPPXCK_DIV 8
-     * from the .format field, and the sensor compresses 10 bits to the
-     * top 8 on the wire. The readout (PLL1) domain is untouched, so the
-     * line/frame timing and the exposure math are identical and each
-     * twin reuses its RAW10 counterpart's isp_info.
-     */
+    /* RAW8 twins: set_format patches the CSI data format and OPPXCK divider,
+     * the readout timing is unchanged - see the mode list comment above. */
     [IMX219_FMT_1280x720_RAW8_30FPS] = {
         .name = "MIPI_2lane_24Minput_RAW8_1280x720_30fps",
         .format = ESP_CAM_SENSOR_PIXFORMAT_RAW8,
@@ -350,12 +344,8 @@ static const esp_cam_sensor_format_t imx219_format_info[] = {
         },
         .reserved = NULL,
     },
-    /*
-     * No RAW8 twin for the 1640x1232 mode - see the mode list comment
-     * above: measured on ESP32-P4, RAW8 garbles at width 1640 and the
-     * full-FOV binned width cannot be changed. The 1632 RAW8 twin is
-     * the closest working full-FOV RAW8 mode.
-     */
+    /* No RAW8 twin for 1640x1232: RAW8 garbles at that width on the P4
+     * ISP input path - see the mode list comment above. */
     [IMX219_FMT_1632x1232_RAW8_30FPS] = {
         .name = "MIPI_2lane_24Minput_RAW8_1632x1232_30fps",
         .format = ESP_CAM_SENSOR_PIXFORMAT_RAW8,
